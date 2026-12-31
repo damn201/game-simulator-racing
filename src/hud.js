@@ -52,12 +52,14 @@ export class HUD {
       races.appendChild(b);
     });
     $('btnFree').onclick = () => actions.free();
+    $('btnChase').onclick = () => actions.chase();
+    $('btnStats').onclick = () => actions.stats();
     $('btnResume').onclick = () => actions.resume();
     $('btnMenu').onclick = () => actions.menu();
     $('btnPause').onclick = () => actions.pause();
     $('btnAgain').onclick = () => actions.again();
     $('btnFinishMenu').onclick = () => actions.menu();
-    for (const id of ['selTime', 'selQuality']) $(id).onchange = (e) => actions[id](e.target.value);
+    for (const id of ['selTime', 'selQuality', 'selTraffic', 'selPolice', 'selSeason', 'selSpeed']) $(id).onchange = (e) => actions[id](e.target.value);
     for (const b of document.querySelectorAll('[data-tp]')) b.onclick = () => actions.teleport(+b.dataset.tp);
     $('btnMap').onclick = () => this.toggleMap();
     $('bigmap').onclick = () => this.toggleMap(false);
@@ -70,14 +72,30 @@ export class HUD {
 
   toast(text, secs = 1.6) { $('toast').textContent = text; this.toastT = secs; $('toast').style.opacity = 1; }
 
+  banner(title, sub) {
+    $('bannerTitle').textContent = title; $('bannerSub').textContent = sub;
+    $('banner').hidden = false; this.bannerT = 3;
+  }
+
   toggleMap(v) { $('bigmap').hidden = v === undefined ? !$('bigmap').hidden : !v; }
 
   update(dt, s) {
     if (this.toastT > 0) { this.toastT -= dt; if (this.toastT <= 0) $('toast').style.opacity = 0; }
+    if (this.bannerT > 0 && (this.bannerT -= dt) <= 0) $('banner').hidden = true;
+    const po = s.police;
+    $('wanted').hidden = !po.stars;
+    if (po.stars) {
+      $('stars').textContent = '★'.repeat(po.stars) + '☆'.repeat(3 - po.stars);
+      const busting = po.bust > 0.02;
+      $('wlabel').textContent = busting ? 'Akan ditangkap! Cepat pergi' : po.evade > 0.02 ? 'Meloloskan diri...' : 'Dikejar polisi';
+      $('wbar').style.width = `${(busting ? po.bust : po.evade) * 100}%`;
+      $('wbar').style.background = busting ? '#ff3040' : '#46e06a';
+    }
     $('speed').textContent = Math.round(Math.abs(s.speed) * 3.6);
     $('gear').textContent = s.gear ?? 1;
     $('nitro').style.width = `${s.boost * 100}%`;
     $('zone').textContent = s.zone;
+    $('clock').textContent = s.clock;
     $('surface').textContent = s.surface;
     $('score').textContent = s.score.toLocaleString('id-ID');
     $('broken').textContent = s.broken;
@@ -106,6 +124,8 @@ export class HUD {
     g.drawImage(canvas, 0, 0);
     const k = scale;
     const dot = (x, z, col, r) => { g.fillStyle = col; g.beginPath(); g.arc((x - WORLD.minX) * k, (z - WORLD.minZ) * k, r, 0, 6.3); g.fill(); };
+    for (const c of s.traffic) dot(c.f.pos.x, c.f.pos.z, '#7fd4ff', 3.2);
+    for (const u of s.police.positions()) dot(u.p.x, u.p.z, u.chase && Math.floor(s.time * 4) % 2 ? '#ff2030' : '#2050ff', 8);
     if (s.race) {
       for (const rv of s.race.rivals) dot(rv.car.group.position.x, rv.car.group.position.z, '#ff4fd8', 6);
       if (s.race.gate.visible) dot(s.race.gate.position.x, s.race.gate.position.z, '#38e8ff', 11);

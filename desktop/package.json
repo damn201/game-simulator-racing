@@ -1,0 +1,28 @@
+{
+  "name": "teluk-nusa-racing-desktop",
+  "productName": "Teluk Nusa Racing",
+  "version": "1.2.0",
+  "description": "Teluk Nusa Racing untuk Windows",
+  "author": "game-simulator-racing",
+  "main": "main.cjs",
+  "private": true,
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "id.teluknusa.racing",
+    "productName": "Teluk Nusa Racing",
+    "directories": { "output": "out" },
+    "files": ["main.cjs", "game.html", "package.json"],
+    "electronLanguages": ["en-US", "id"],
+    "afterPack": "trim.cjs",
+    "compression": "maximum",
+    "win": {
+      "target": [{ "target": "portable", "arch": ["x64"] }],
+      "icon": "icon.png",
+      "signAndEditExecutable": false
+    },
+    "portable": { "artifactName": "TelukNusaRacing.exe" }
+  }
+}

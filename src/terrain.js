@@ -1,9 +1,14 @@
 // Medan berlapis (rumput/tanah/pasir/batu), kaustik bawah air, jalan, jembatan.
 import * as THREE from 'three';
 import { WORLD, terrainH, nearestRoad, coastZ, westX, riverDist, ZONES, ROADS, ROAD_TYPES } from './layout.js';
-import { smooth, fbm, clamp, C } from './util.js';
+import { smooth, fbm, ridged, clamp, C } from './util.js';
+import { chunked } from './lod.js';
 
-export const uniforms = { uTime: { value: 0 } };
+// seragam global: waktu, musim, dan cahaya tembus (dipakai medan, daun, rumput, bangunan)
+export const uniforms = {
+  uTime: { value: 0 }, uSnow: { value: 0 }, uAutumn: { value: 0 }, uSpring: { value: 1 }, uDry: { value: 0 },
+  uSunTrans: { value: new THREE.Color(1, 0.95, 0.85) }, uSunDirV: { value: new THREE.Vector3(0, 1, 0) },
+};
 
 export function sampleGrid(step) {
   const nx = Math.round((WORLD.maxX - WORLD.minX) / step) + 1;
@@ -30,12 +35,13 @@ export function terrainMaterial(T) {
     s.uniforms.tRock = { value: T.rock.map };
     s.uniforms.tRockN = { value: T.rock.normalMap };
     s.uniforms.uTime = uniforms.uTime;
+    Object.assign(s.uniforms, { uSnow: uniforms.uSnow, uAutumn: uniforms.uAutumn, uDry: uniforms.uDry });
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 splat; varying vec3 vSplat; varying vec3 vW; varying vec3 vWN;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSplat=splat; vW=(modelMatrix*vec4(position,1.0)).xyz; vWN=normal;');
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform sampler2D tDirt,tSand,tRock,tRockN; uniform float uTime;
+uniform sampler2D tDirt,tSand,tRock,tRockN; uniform float uTime, uSnow, uAutumn, uDry;
 varying vec3 vSplat; varying vec3 vW; varying vec3 vWN;
 vec3 triRock(vec3 p, vec3 n){ vec3 w=pow(abs(n),vec3(4.0)); w/=w.x+w.y+w.z;
   return texture2D(tRock,p.zy/14.0).rgb*w.x + texture2D(tRock,p.xz/14.0).rgb*w.y + texture2D(tRock,p.xy/14.0).rgb*w.z; }
@@ -47,6 +53,8 @@ float caus(vec2 p, float t){ vec2 i=p; float c=1.0;
       .replace('#include <map_fragment>', `
 vec2 wuv = vW.xz/7.0;
 vec3 cG = texture2D(map, wuv).rgb * mix(0.75,1.3, texture2D(map, vW.xz/93.0).g*3.0);
+float lumG = dot(cG, vec3(0.3,0.6,0.1));
+cG = mix(cG, lumG*vec3(1.9,1.45,0.55), clamp(uDry*0.75 + uAutumn*0.45, 0.0, 1.0));
 vec3 cD = texture2D(tDirt, wuv).rgb;
 vec3 cS = texture2D(tSand, vW.xz/6.0).rgb;
 vec3 cR = triRock(vW, normalize(vWN));
@@ -56,6 +64,12 @@ vec3 col = mix(cG, cD, clamp(vSplat.x,0.0,1.0));
 col = mix(col, cS, clamp(vSplat.y,0.0,1.0));
 col = mix(col, cR, smoothstep(0.2,0.75,rock));
 if(vW.y < 0.6) col *= mix(vec3(1.0), vec3(0.55,0.62,0.6), clamp((0.6-vW.y)*0.8,0.0,1.0));
+if(uSnow > 0.001){
+  float flatness = smoothstep(0.5, 0.82, normalize(vWN).y);
+  float patchy = texture2D(tRock, vW.xz/47.0).g;
+  float snow = clamp(uSnow*1.5 - patchy*0.9, 0.0, 1.0) * flatness * smoothstep(0.1, 1.4, vW.y);
+  col = mix(col, vec3(0.62,0.68,0.78) * (0.92 + texture2D(tSand, vW.xz/9.0).r*0.25), snow);
+}
 diffuseColor.rgb *= col;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 if(vW.y < -0.15){ vec2 cp = mod(vW.xz*0.9, 6.2831853) - 250.0;
@@ -69,53 +83,128 @@ export function buildTerrain(scene, T, grid) {
   const mat = terrainMaterial(T);
   const { nx, nz, step, h } = grid;
   const H = (i, j) => h[clamp(j, 0, nz - 1) * nx + clamp(i, 0, nx - 1)];
-  const TILE = 50;
+  const H0 = (a, i, j) => a[clamp(j, 0, nz - 1) * nx + clamp(i, 0, nx - 1)];
+  const TILE = 48;
   const meshes = [];
-  for (let tj = 0; tj < nz - 1; tj += TILE) for (let ti = 0; ti < nx - 1; ti += TILE) {
-    const w = Math.min(TILE, nx - 1 - ti), d = Math.min(TILE, nz - 1 - tj);
-    const n = (w + 1) * (d + 1);
-    const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), uv = new Float32Array(n * 2), col = new Float32Array(n * 3), spl = new Float32Array(n * 3);
-    let k = 0;
-    for (let j = 0; j <= d; j++) for (let i = 0; i <= w; i++, k++) {
-      const gi = ti + i, gj = tj + j;
-      const x = WORLD.minX + gi * step, z = WORLD.minZ + gj * step, y = H(gi, gj);
-      const dx = (H(gi + 1, gj) - H(gi - 1, gj)) / (2 * step), dz = (H(gi, gj + 1) - H(gi, gj - 1)) / (2 * step);
-      const l = Math.hypot(dx, 1, dz);
-      pos.set([x, y, z], k * 3);
-      nor.set([-dx / l, 1 / l, -dz / l], k * 3);
-      uv.set([x / 7, z / 7], k * 2);
-      const slope = Math.hypot(dx, dz);
-      let rock = smooth(0.55, 1.05, slope);
-      const coast = Math.min(coastZ(x) - z, x - westX(z));
-      let sand = Math.max(smooth(75, 35, coast + (fbm(x / 30, z / 30) - 0.5) * 30), y < 0.3 ? 1 : 0);
-      if (riverDist(x, z) < 34 && y < 1.6) sand = Math.max(sand, 0.8);
-      let dirt = smooth(0.56, 0.75, fbm(x / 55, z / 55)) * 0.8;
-      const r = nearestRoad(x, z);
-      if (r && r.dist < 6) dirt = Math.max(dirt, smooth(6, 1, r.dist) * (r.road.type === 'highway' ? 0.5 : 0.85));
-      const P = ZONES.paddy;
-      if (x > P.x0 && x < P.x1 && z > P.z0 && z < P.z1) { dirt = 0.75; rock = 0; }
-      const c = ZONES.city;
-      let tint = 1;
-      if (x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) { dirt = 0.35; tint = 0.95; }
-      if (y > 88) { rock = Math.max(rock, smooth(88, 112, y)); }
-      spl.set([dirt, sand, rock], k * 3);
-      const v = tint * (0.9 + fbm(x / 210, z / 210) * 0.22);
-      col.set([v, v, v], k * 3);
-    }
+
+  // atribut permukaan per titik grid, dihitung sekali dan dipakai semua tingkat LOD
+  const cache = new Map();
+  function vertex(gi, gj) {
+    const key = gj * nx + gi;
+    let v = cache.get(key);
+    if (v) return v;
+    const x = WORLD.minX + gi * step, z = WORLD.minZ + gj * step, y = H(gi, gj);
+    const dx = (H(gi + 1, gj) - H(gi - 1, gj)) / (2 * step), dz = (H(gi, gj + 1) - H(gi, gj - 1)) / (2 * step);
+    const l = Math.hypot(dx, 1, dz);
+    const slope = Math.hypot(dx, dz);
+    let rock = smooth(0.55, 1.05, slope);
+    const coast = Math.min(coastZ(x) - z, x - westX(z));
+    let sand = Math.max(smooth(75, 35, coast + (fbm(x / 30, z / 30) - 0.5) * 30), y < 0.3 ? 1 : 0);
+    if (riverDist(x, z) < 34 && y < 1.6) sand = Math.max(sand, 0.8);
+    let dirt = smooth(0.56, 0.75, fbm(x / 55, z / 55)) * 0.8;
+    const r = nearestRoad(x, z);
+    if (r && r.dist < 6) dirt = Math.max(dirt, smooth(6, 1, r.dist) * (r.road.type === 'highway' ? 0.5 : 0.85));
+    const P = ZONES.paddy;
+    if (x > P.x0 && x < P.x1 && z > P.z0 && z < P.z1) { dirt = 0.75; rock = 0; }
+    const c = ZONES.city;
+    let tint = 1;
+    if (x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) { dirt = 0.35; tint = 0.95; }
+    if (y > 88) rock = Math.max(rock, smooth(88, 112, y));
+    const e = grid.ero ? H0(grid.ero, gi, gj) : 0;
+    if (e < -0.5) { dirt = Math.max(dirt, smooth(0.5, 3, -e) * 0.75); rock = Math.max(rock, smooth(2.5, 7, -e) * 0.7); } // alur gerusan
+    else if (e > 0.4) { dirt = Math.max(dirt, smooth(0.4, 2.5, e) * 0.6); sand = Math.max(sand, smooth(1.2, 4, e) * 0.45); } // endapan
+    const t = tint * (0.9 + fbm(x / 210, z / 210) * 0.22);
+    v = { x, y, z, n: [-dx / l, 1 / l, -dz / l], splat: [dirt, sand, rock], t, road: r ? r.dist : 1e9 };
+    cache.set(key, v);
+    return v;
+  }
+
+  // Satu geometri petak dengan jarak antarsampel "stride". Skirt menutup celah antar-LOD.
+  function tileGeometry(ti, tj, w, d, stride) {
+    const axis = (len) => { const a = []; for (let i = 0; i < len; i += stride) a.push(i); a.push(len); return a; };
+    const xs = axis(w), zs = axis(d);
+    const pos = [], nor = [], uv = [], col = [], spl = [];
+    const push = (v, y) => { pos.push(v.x, y, v.z); nor.push(...v.n); uv.push(v.x / 7, v.z / 7); col.push(v.t, v.t, v.t); spl.push(...v.splat); };
+    const heightFor = (gi, gj, v) => {
+      // pada LOD kasar, tanah dekat jalan diturunkan agar tidak menembus jalan
+      if (stride === 1 || v.road > stride * 4 + 2) return v.y;
+      let m = v.y;
+      for (let b = -stride; b <= stride; b++) for (let a = -stride; a <= stride; a++) m = Math.min(m, H(gi + a, gj + b));
+      return m - 0.15;
+    };
+    for (const j of zs) for (const i of xs) { const v = vertex(ti + i, tj + j); push(v, heightFor(ti + i, tj + j, v)); }
+    return finish(pos, nor, uv, col, spl, xs.length, zs.length, 3 + stride * 2.5);
+  }
+
+  function finish(pos, nor, uv, col, spl, W, D, drop) {
     const idx = [];
-    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
-      const a = j * (w + 1) + i, b = a + 1, c = a + w + 1, e = c + 1;
+    for (let j = 0; j < D - 1; j++) for (let i = 0; i < W - 1; i++) {
+      const a = j * W + i, b = a + 1, c = a + W, e = c + 1;
       idx.push(a, c, b, b, c, e);
     }
+    const xi = Array.from({ length: W }, (_, i) => i), zi = Array.from({ length: D }, (_, j) => j);
+    const edges = [xi, xi.map((i) => (D - 1) * W + i), zi.map((j) => j * W), zi.map((j) => j * W + W - 1)];
+    for (const edge of edges) {
+      const base = pos.length / 3;
+      for (const k of edge) {
+        pos.push(pos[k * 3], pos[k * 3 + 1] - drop, pos[k * 3 + 2]);
+        nor.push(nor[k * 3], nor[k * 3 + 1], nor[k * 3 + 2]); uv.push(uv[k * 2], uv[k * 2 + 1]);
+        col.push(col[k * 3], col[k * 3 + 1], col[k * 3 + 2]); spl.push(spl[k * 3], spl[k * 3 + 1], spl[k * 3 + 2]);
+      }
+      for (let i = 0; i < edge.length - 1; i++) {
+        const a = edge[i], b = edge[i + 1], c = base + i, e = c + 1;
+        idx.push(a, c, b, b, c, e, a, b, c, b, e, c);
+      }
+    }
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.setAttribute('splat', new THREE.BufferAttribute(spl, 3));
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('splat', new THREE.Float32BufferAttribute(spl, 3));
     g.setIndex(idx);
     g.computeBoundingSphere();
-    const m = new THREE.Mesh(g, mat);
+    return g;
+  }
+
+  // Tingkat terdekat: jarak sampel 2 m dengan displacement batu (jauh dari jalan, jadi fisika tidak terganggu).
+  function detailGeometry(ti, tj, w, d) {
+    const W = w * 2 + 1, D = d * 2 + 1;
+    const lerp4 = (a, b, c, e, u, v) => (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + e * u) * v;
+    const sample = (a, b) => { // indeks pada kisi 2 m
+      const gx = ti + a / 2, gz = tj + b / 2;
+      const i = clamp(Math.floor(gx), 0, nx - 2), j = clamp(Math.floor(gz), 0, nz - 2), u = gx - i, v = gz - j;
+      const q = [vertex(i, j), vertex(i + 1, j), vertex(i, j + 1), vertex(i + 1, j + 1)];
+      const f = (get) => lerp4(get(q[0]), get(q[1]), get(q[2]), get(q[3]), u, v);
+      const x = WORLD.minX + gx * step, z = WORLD.minZ + gz * step;
+      let y = gridH(grid, x, z);
+      const rock = f((p) => p.splat[2]), road = f((p) => Math.min(p.road, 40));
+      const k = rock * smooth(4, 10, road) * smooth(0.5, 3, y);
+      if (k > 0.001) y += k * ((ridged(x / 9, z / 9) - 0.45) * 1.9 + (fbm(x / 2.6, z / 2.6) - 0.5) * 0.7);
+      return { x, y, z, splat: [0, 1, 2].map((n) => f((p) => p.splat[n])), t: f((p) => p.t) };
+    };
+    const g = [];
+    for (let b = -1; b <= D; b++) for (let a = -1; a <= W; a++) g.push(sample(a, b));
+    const at = (a, b) => g[(b + 1) * (W + 2) + a + 1];
+    const pos = [], nor = [], uv = [], col = [], spl = [];
+    for (let b = 0; b < D; b++) for (let a = 0; a < W; a++) {
+      const v = at(a, b);
+      const dx = (at(a + 1, b).y - at(a - 1, b).y) / step, dz = (at(a, b + 1).y - at(a, b - 1).y) / step, l = Math.hypot(dx, 1, dz);
+      pos.push(v.x, v.y, v.z); nor.push(-dx / l, 1 / l, -dz / l); uv.push(v.x / 7, v.z / 7); col.push(v.t, v.t, v.t); spl.push(...v.splat);
+    }
+    return finish(pos, nor, uv, col, spl, W, D, 5);
+  }
+
+  for (let tj = 0; tj < nz - 1; tj += TILE) for (let ti = 0; ti < nx - 1; ti += TILE) {
+    const w = Math.min(TILE, nx - 1 - ti), d = Math.min(TILE, nz - 1 - tj);
+    const lods = [1, 2, 4].map((s) => tileGeometry(ti, tj, w, d, s));
+    const m = new THREE.Mesh(lods[0], mat);
+    m.userData.lods = lods;
+    // hanya petak berbatu yang perlu displacement; dibuat saat pertama kali didekati
+    let rocky = 0;
+    for (let j = 0; j <= d; j += 2) for (let i = 0; i <= w; i += 2) rocky = Math.max(rocky, vertex(ti + i, tj + j).splat[2]);
+    let detail = rocky > 0.25 ? null : lods[0];
+    m.userData.detail = () => (detail ??= detailGeometry(ti, tj, w, d));
     m.receiveShadow = true;
     m.castShadow = true;
     m.name = 'terrain';
@@ -192,23 +281,28 @@ export function buildRoads(scene, T) {
     make(dpos, duv, didx, deckMat, 'bridge_' + road.id);
   }
   const pg = new THREE.BoxGeometry(1, 1, 1); pg.translate(0, -0.5, 0);
-  const pm = new THREE.InstancedMesh(pg, deckMat, pillars.length);
   const o = new THREE.Object3D();
-  pillars.forEach((p, i) => {
-    o.position.set(p[0], p[1], p[2]); o.rotation.y = p[3];
-    o.scale.set(p[4] * 0.55, p[1] + 6, 1.6); o.updateMatrix(); pm.setMatrixAt(i, o.matrix);
-  });
-  pm.castShadow = pm.receiveShadow = true; pm.name = 'pillars'; scene.add(pm);
+  for (const cell of chunked(pillars, (p) => [p[0], p[2]])) {
+    const pm = new THREE.InstancedMesh(pg, deckMat, cell.length);
+    cell.forEach(([p], i) => {
+      o.position.set(p[0], p[1], p[2]); o.rotation.set(0, p[3], 0);
+      o.scale.set(p[4] * 0.55, p[1] + 6, 1.6); o.updateMatrix(); pm.setMatrixAt(i, o.matrix);
+    });
+    pm.computeBoundingSphere();
+    pm.castShadow = pm.receiveShadow = true; pm.name = 'pillars'; scene.add(pm);
+  }
   const rg = new THREE.BoxGeometry(0.18, 0.18, 4.2); rg.translate(0, 0.95, 0);
   const post = new THREE.BoxGeometry(0.14, 1, 0.14); post.translate(0, 0.5, 0);
-  for (const g of [rg, post]) {
-    const m = new THREE.InstancedMesh(g, railMat, rails.length);
-    rails.forEach((r, i) => {
+  const railMeshes = [];
+  for (const g of [rg, post]) for (const cell of chunked(rails, (r) => [r[0], r[2]])) {
+    const m = new THREE.InstancedMesh(g, railMat, cell.length);
+    cell.forEach(([r], i) => {
       o.position.set(r[0], r[1], r[2]); o.rotation.set(0, r[3], 0); o.scale.set(1, 1, 1); o.updateMatrix(); m.setMatrixAt(i, o.matrix);
     });
-    m.castShadow = true; m.name = 'rails'; scene.add(m);
+    m.computeBoundingSphere();
+    m.castShadow = true; m.name = 'rails'; scene.add(m); railMeshes.push(m);
   }
-  return meshes;
+  return { meshes, railMeshes };
 }
 
 export function surfaceAt(grid, x, z) {

@@ -3,7 +3,9 @@ import * as THREE from 'three';
 import { uniforms, gridH } from './terrain.js';
 import { zoneName, ROADS } from './layout.js';
 import { buildWorld } from './world.js';
-import { TIMES, makeSky, makeLights, makeWater } from './environment.js';
+import { GrassField } from './grass.js';
+import { SEASONS, PRESET_HOURS, sampleSky, presetName } from './season.js';
+import { makeSky, makeLights, makeWater } from './environment.js';
 import { Pipeline } from './post.js';
 import { GPUParticles } from './particles.js';
 import { buildCar } from './car.js';
@@ -12,12 +14,16 @@ import { Race, ROUTES } from './race.js';
 import { Sound } from './audio.js';
 import { HUD, setupInput, fmt } from './hud.js';
 import { clamp, lerp, C } from './util.js';
+import { CullingManager } from './lod.js';
+import { RoadGraph } from './roadgraph.js';
+import { Traffic } from './traffic.js';
+import { Police } from './police.js';
 
 const $ = (id) => document.getElementById(id);
 const QUALITY = {
-  rendah: { ratio: 0.7, shadow: 1024, refl: false, ao: false, blur: false, steps: 9, grass: 130, lod: 0.7 },
-  sedang: { ratio: 1, shadow: 2048, refl: true, ao: true, blur: true, steps: 18, grass: 240, lod: 1 },
-  tinggi: { ratio: 1.5, shadow: 4096, refl: true, ao: true, blur: true, steps: 30, grass: 380, lod: 1.7 },
+  rendah: { ratio: 0.7, shadow: 1024, refl: false, ao: false, blur: false, steps: 9, grass: 130, lod: 0.7, traffic: 0.55, carLod: 55, vfog: false, blades: 24000 },
+  sedang: { ratio: 1, shadow: 2048, refl: true, ao: true, blur: true, steps: 18, grass: 240, lod: 1, traffic: 1, carLod: 85, vfog: true, blades: 55000 },
+  tinggi: { ratio: 1.5, shadow: 4096, refl: true, ao: true, blur: true, steps: 30, grass: 380, lod: 1.7, traffic: 1.2, carLod: 140, vfog: true, blades: 90000 },
 };
 const TELEPORTS = [
   [430, 70, Math.PI / 2, 'Kota Teluk Nusa'], [-690, -103, 1.35, 'Desa Sukamaju'], [-700, 221, Math.PI / 2, 'Persawahan'],
@@ -31,12 +37,13 @@ async function main() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.setPixelRatio(1);
+  renderer.info.autoReset = false;
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2('#a9c4de', 0.0005);
   const camera = new THREE.PerspectiveCamera(62, 1, 0.4, 4000);
 
   const world = await buildWorld(scene, (p, label) => { $('bar').style.width = `${p * 100}%`; $('loadtext').textContent = label; });
-  const { grid, col, built, veg, props, debris } = world;
+  const { grid, col, built, veg, props, debris, terrain, roads } = world;
 
   $('loadtext').textContent = 'Menyiapkan langit, air, dan mobil';
   const sky = makeSky(); scene.add(sky.mesh);
@@ -45,6 +52,7 @@ async function main() {
   const pipe = new Pipeline(renderer, scene, camera, water);
 
   const car = buildCar('#c4101a', '5'); scene.add(car.group);
+  const grass = new GrassField(scene, grid, built.occupied);
   const headlight = new THREE.SpotLight('#dbe8ff', 0, 120, 0.55, 0.6, 1.3);
   headlight.position.set(0, 0.9, 2.1); headlight.target.position.set(0, -0.6, 22); car.group.add(headlight, headlight.target);
   const flames = [-0.45, 0.45].map((x) => {
@@ -57,12 +65,12 @@ async function main() {
   const race = new Race(scene, grid);
   const sound = new Sound();
 
-  const state = { mode: 'title', time: 'siang', quality: 'sedang', score: 0, broken: 0, cam: 0, shake: 0, routeIndex: -1 };
+  const state = { mode: 'title', time: 'siang', hour: PRESET_HOURS.siang, day: 1, season: 0, speed: 1, quality: 'sedang', score: 0, broken: 0, cam: 0, shake: 0, routeIndex: -1, density: 46, police: true, stats: false };
   const pending = [];
   const tmp = new THREE.Vector3(), v3 = (x, y, z) => new THREE.Vector3(x, y, z);
   const rand = (a) => (Math.random() - 0.5) * a;
 
-  function breakObject(d, vel, chain = false) {
+  function breakObject(d, vel, chain = false, byPolice = false) {
     if (d.alive === false) return;
     d.alive = false;
     d.hide?.();
@@ -75,11 +83,14 @@ async function main() {
     } else {
       sound.hit(0.7, 'wood'); state.shake = Math.max(state.shake, 0.25);
     }
-    state.score += d.score ?? 50; state.broken++;
-    hud.toast(`${d.type} hancur  +${d.score ?? 50}`);
-    vehicle.vel.multiplyScalar(d.r > 2 ? 0.86 : 0.96);
+    if (!byPolice) {
+      state.score += d.score ?? 50; state.broken++;
+      hud.toast(`${d.type} hancur  +${d.score ?? 50}`);
+      vehicle.vel.multiplyScalar(d.r > 2 ? 0.86 : 0.96);
+      if (!race.active) police.crime(clamp((d.score ?? 50) / 15, 3, 22));
+    }
     const extra = d.onBreak?.();
-    if (extra && !chain) pending.push({ t: 0.35, fn: () => breakObject(extra, vel, true) });
+    if (extra && !chain) pending.push({ t: 0.35, fn: () => breakObject(extra, vel, true, byPolice) });
   }
 
   const vehicle = new Vehicle({
@@ -100,6 +111,68 @@ async function main() {
   });
   vehicle.place(380, -120, 0);
 
+  // ---------- Lalu lintas & polisi ----------
+  const graph = new RoadGraph();
+  const traffic = new Traffic(scene, graph, grid, col);
+  const police = new Police(scene, graph, grid, col, {
+    wanted: (s) => { hud.toast(`BURONAN ${'★'.repeat(s)}`, 2); sound.beep(520, 0.3); },
+    busted: () => {
+      const fine = Math.min(state.score, 1000);
+      state.score -= fine; vehicle.vel.set(0, 0, 0); vehicle.speed = 0;
+      hud.banner('TERTANGKAP!', `Denda ${fine.toLocaleString('id-ID')} poin`);
+    },
+    escaped: (s) => { state.score += s * 500; hud.banner('LOLOS!', `Bonus +${(s * 500).toLocaleString('id-ID')} poin`); },
+    smash: (d, vel) => breakObject(d, vel, false, true),
+    bump: (rel) => { sound.hit(rel / 18); state.shake = Math.max(state.shake, Math.min(0.8, rel / 25)); },
+  });
+
+  // Tabrakan mobil: dua lingkaran per mobil lalu lintas, tiga untuk pemain.
+  function collideTraffic() {
+    const pos = vehicle.pos, fx = Math.sin(vehicle.heading), fz = Math.cos(vehicle.heading);
+    for (const c of traffic.cars) {
+      const q = c.f.pos;
+      if (Math.abs(q.x - pos.x) > 7 || Math.abs(q.z - pos.z) > 7 || Math.abs(q.y - pos.y) > 2.2) continue;
+      const hx = Math.sin(c.f.heading), hz = Math.cos(c.f.heading);
+      let best = 0, nx = 0, nz = 0;
+      for (const a of [1.55, 0, -1.55]) for (const b of [c.half * 0.55, -c.half * 0.55]) {
+        const dx = pos.x + fx * a - q.x - hx * b, dz = pos.z + fz * a - q.z - hz * b, d = Math.hypot(dx, dz);
+        if (2.05 - d > best) { best = 2.05 - d; nx = dx / (d || 1); nz = dz / (d || 1); }
+      }
+      if (!best) continue;
+      const cvx = c.crash ? c.crash.vx : hx * c.v, cvz = c.crash ? c.crash.vz : hz * c.v;
+      const rel = (cvx - vehicle.vel.x) * nx + (cvz - vehicle.vel.z) * nz;
+      pos.x += nx * best * 0.6; pos.z += nz * best * 0.6; q.x -= nx * best * 0.4; q.z -= nz * best * 0.4;
+      if (rel <= 0) continue;
+      const mass = c.type === 'truk' ? 2.2 : 1;
+      if (rel > 4) {
+        traffic.knock(c, -nx * rel * 1.1 / mass, -nz * rel * 1.1 / mass, rel);
+        vehicle.vel.x += nx * rel * 0.4 * mass; vehicle.vel.z += nz * rel * 0.4 * mass;
+        sound.hit(rel / 20); state.shake = Math.max(state.shake, Math.min(1, rel / 30));
+        const at = v3((pos.x + q.x) / 2, pos.y + 0.7, (pos.z + q.z) / 2);
+        for (let i = 0; i < Math.min(50, rel * 3); i++) sparks.emit(at, v3(rand(12), Math.random() * 6, rand(12)), C('#ffb347').multiplyScalar(3), 0.3 + Math.random() * 0.4, 0.18, 0);
+        if (!race.active) police.crime(25);
+      } else {
+        vehicle.vel.x += nx * rel * 0.5; vehicle.vel.z += nz * rel * 0.5;
+      }
+    }
+    // rival dan polisi pengejar ikut menyingkirkan lalu lintas
+    const others = [];
+    if (race.active) for (const r of race.rivals) others.push({ p: r.car.group.position, vx: 0, vz: 0, v: r.v });
+    for (const u of police.chasers()) others.push({ p: u.veh.pos, v: Math.abs(u.veh.speed) });
+    for (const o of others) for (const c of traffic.cars) {
+      const dx = c.f.pos.x - o.p.x, dz = c.f.pos.z - o.p.z, d = Math.hypot(dx, dz);
+      if (d < 3 && d > 0 && Math.abs(c.f.pos.y - o.p.y) < 2) {
+        c.f.pos.x += dx / d * (3 - d); c.f.pos.z += dz / d * (3 - d);
+        if (o.v > 6 && !c.crash) traffic.knock(c, dx / d * o.v * 0.5, dz / d * o.v * 0.5, o.v);
+      }
+    }
+  }
+
+  function refreshTraffic() {
+    const n = Math.round(state.density * QUALITY[state.quality].traffic * (race.active ? 0.5 : 1));
+    traffic.setDensity(Math.min(70, n));
+  }
+
   // ---------- Waktu & kualitas ----------
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
@@ -108,31 +181,67 @@ async function main() {
   let envRT = null;
   const sunDir = new THREE.Vector3();
 
-  function setTime(name) {
-    const t = TIMES[name]; state.time = name;
-    sunDir.set(...t.sun).normalize();
+  const sky_ = {}; // keadaan langit saat ini
+  let envHour = -99, envSeason = -1;
+  function applySky(force = false) {
+    const sn = SEASONS[state.season];
+    const t = sampleSky(state.hour, sky_);
+    const density = t.density * (0.6 + 0.4 * sn.haze), cover = clamp(t.cover + sn.cover, 0.2, 0.75);
+    sunDir.copy(t.sun);
     for (const s of [sky, envSky]) {
-      s.uniforms.uSun.value.copy(sunDir); s.uniforms.uNight.value = t.night; s.uniforms.uCover.value = t.cover;
-      s.uniforms.uFog.value.set(t.fog);
+      s.uniforms.uSun.value.copy(sunDir); s.uniforms.uNight.value = t.night; s.uniforms.uCover.value = cover;
+      s.uniforms.uFog.value.copy(t.fog);
     }
     envSky.uniforms.uSteps.value = 8;
-    sun.color.set(t.color); sun.intensity = t.int;
-    hemi.color.set(t.sky); hemi.groundColor.set(t.ground); hemi.intensity = t.hemi;
-    scene.fog.color.set(t.fog); scene.fog.density = t.density;
-    water.uniforms.uSun.value.copy(sunDir); water.uniforms.uSunColor.value.set(t.color); water.uniforms.uFog.value.set(t.fog);
-    water.uniforms.uDensity.value = t.density; water.uniforms.uNight.value = t.night;
-    envRT?.dispose();
-    envRT = pmrem.fromScene(envScene, 0.02);
-    scene.environment = envRT.texture;
-    scene.environmentIntensity = name === 'malam' ? 0.55 : 0.75;
+    sun.color.copy(t.color); sun.intensity = t.int;
+    hemi.color.copy(t.sky); hemi.groundColor.copy(t.ground); hemi.intensity = t.hemi;
+    scene.fog.color.copy(t.fog); scene.fog.density = density;
+    water.uniforms.uSun.value.copy(sunDir); water.uniforms.uSunColor.value.copy(t.color); water.uniforms.uFog.value.copy(t.fog);
+    water.uniforms.uDensity.value = density; water.uniforms.uNight.value = t.night;
+    uniforms.uSunTrans.value.copy(t.color).multiplyScalar((t.int / 3.3) * (1 - t.night * 0.6) * (1 - uniforms.uSnow.value * 0.65));
+    if (force || Math.abs(state.hour - envHour) > 0.4 || envSeason !== state.season) {
+      envHour = state.hour; envSeason = state.season;
+      envRT?.dispose();
+      envRT = pmrem.fromScene(envScene, 0.02);
+      scene.environment = envRT.texture;
+    }
+    scene.environmentIntensity = lerp(0.75, 0.55, t.night);
     for (const [m, max] of built.night.windows) m.emissiveIntensity = max * t.night;
     for (const [m, max, base] of built.night.glow) m.emissiveIntensity = lerp(base, max, t.night);
+    built.night.neon.tube.color.setScalar(lerp(0.6, 3.4, t.night));
     props.setNight(t.night);
-    headlight.intensity = t.night >= 1 ? 700 : t.night > 0.3 ? 120 : 0;
+    headlight.intensity = t.night >= 0.95 ? 700 : t.night > 0.3 ? 120 + (t.night - 0.3) * 600 : 0;
     car.head.emissiveIntensity = 0.6 + t.night * 3.4;
     dust.mat.uniforms.uLight.value = 1 - t.night * 0.75;
-    $('selTime').value = name;
+    state.time = presetName(state.hour);
+    $('selTime').value = state.time;
   }
+  function setTime(v) {
+    state.hour = typeof v === 'number' ? v : PRESET_HOURS[v];
+    applySky(true);
+  }
+  function setSeason(i, instant = false) {
+    state.season = ((i % 4) + 4) % 4;
+    const sn = SEASONS[state.season];
+    props.setSeason(sn);
+    if (instant) { uniforms.uSnow.value = sn.snow; uniforms.uAutumn.value = sn.autumn; uniforms.uSpring.value = sn.spring; uniforms.uDry.value = sn.dry; }
+    $('selSeason').value = state.season;
+    applySky(true);
+  }
+  // jam berjalan; pergantian hari menggeser musim
+  let skyT = 0;
+  function updateClock(dt) {
+    if (state.mode === 'drive' || state.mode === 'finish') {
+      state.hour += dt * state.speed / 60;
+      if (state.hour >= 24) { state.hour -= 24; state.day++; setSeason(state.season + 1); hud.toast(`Hari ${state.day} · ${SEASONS[state.season].label}`, 2.5); }
+    }
+    const sn = SEASONS[state.season], k = 1 - Math.exp(-dt * 1.4);
+    for (const [u, key] of [[uniforms.uSnow, 'snow'], [uniforms.uAutumn, 'autumn'], [uniforms.uSpring, 'spring'], [uniforms.uDry, 'dry']]) u.value = lerp(u.value, sn[key], k);
+    if ((skyT -= dt) <= 0) { skyT = 0.15; applySky(); }
+    // satu papan neon berkedip
+    if (sky_.night > 0.5) built.night.neon.signs[4].emissiveIntensity = Math.sin(simTime * 23) + Math.sin(simTime * 7.3) > 1.1 ? 0.6 : 5;
+  }
+  const clockText = () => `${String(Math.floor(state.hour)).padStart(2, '0')}:${String(Math.floor((state.hour % 1) * 60)).padStart(2, '0')} · ${SEASONS[state.season].label} · Hari ${state.day}`;
 
   function resize() {
     const q = QUALITY[state.quality];
@@ -147,10 +256,12 @@ async function main() {
 
   function setQuality(name) {
     const q = QUALITY[name]; state.quality = name;
-    Object.assign(pipe.opts, { refl: q.refl, ao: q.ao, blur: q.blur });
+    Object.assign(pipe.opts, { refl: q.refl, ao: q.ao, blur: q.blur, vfog: q.vfog });
+    grass.setCount(q.blades);
     if (sun.shadow.mapSize.x !== q.shadow) { sun.shadow.mapSize.set(q.shadow, q.shadow); sun.shadow.map?.dispose(); sun.shadow.map = null; }
     sky.uniforms.uSteps.value = q.steps;
     $('selQuality').value = name;
+    refreshTraffic();
     resize();
   }
 
@@ -162,13 +273,22 @@ async function main() {
   }
 
   const hud = new HUD(grid, {
-    free: () => { sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(380, -150, 0); setMode('drive'); hud.toast('Jelajah bebas. Tabrak pagar, pohon kecil, dan rumah kayu!', 3.5); },
-    race: (i) => { sound.start(); state.routeIndex = i; race.start(i, vehicle); state.lastCount = 4; setMode('drive'); },
-    again: () => { race.start(state.routeIndex, vehicle); state.lastCount = 4; setMode('drive'); },
+    free: () => { sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(380, -150, 0); resetWorld(); setMode('drive'); hud.toast('Jelajah bebas. Tabrak pagar, pohon kecil, dan rumah kayu!', 3.5); },
+    chase: () => {
+      sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(380, -150, 0); resetWorld(); state.police = true; $('selPolice').value = 'on';
+      police.enabled = true; police.cool = 0; setMode('drive'); police.crime(110);
+    },
+    race: (i) => { sound.start(); state.routeIndex = i; race.start(i, vehicle); resetWorld(); state.lastCount = 4; setMode('drive'); },
+    again: () => { race.start(state.routeIndex, vehicle); resetWorld(); state.lastCount = 4; setMode('drive'); },
     resume: () => setMode('drive'),
     pause: () => setMode('pause'),
-    menu: () => { race.stop(); setMode('title'); },
+    menu: () => { race.stop(); resetWorld(); setMode('title'); },
+    selTraffic: (v) => { state.density = +v; refreshTraffic(); },
+    selPolice: (v) => { state.police = v === 'on'; if (!state.police) police.reset(); },
+    stats: () => toggleStats(),
     selTime: setTime,
+    selSeason: (v) => setSeason(+v),
+    selSpeed: (v) => { state.speed = +v; },
     selQuality: setQuality,
     teleport: (i) => {
       const [x, z, h, name] = TELEPORTS[i];
@@ -180,14 +300,21 @@ async function main() {
         const p = pts[k], n = pts[k + 1];
         vehicle.place(p.x, p.z, Math.atan2(n.x - p.x, n.z - p.z));
       } else vehicle.place(x, z, h);
+      resetWorld();
       camInit = true; setMode('drive'); hud.toast(name, 2);
     },
   });
+  function resetWorld() { traffic.clear(); police.reset(); refreshTraffic(); }
+  function toggleStats() { state.stats = !state.stats; $('stats').hidden = !state.stats; }
+
   const readInput = setupInput((code) => {
+    if (code === 'F3') toggleStats();
+    if (code === 'KeyL') { culling.enabled = !culling.enabled; hud.toast(culling.enabled ? 'LOD & culling aktif' : 'LOD & culling mati (perbandingan)'); }
     if (state.mode === 'title') return;
     if (code === 'Escape' || code === 'KeyP') setMode(state.mode === 'pause' ? 'drive' : 'pause');
     if (code === 'KeyC') { state.cam = (state.cam + 1) % 4; camInit = true; hud.toast(['Kamera kejar', 'Kamera dekat', 'Kamera kap', 'Kamera drone (seret untuk memutar)'][state.cam]); }
-    if (code === 'KeyT') { const k = Object.keys(TIMES); setTime(k[(k.indexOf(state.time) + 1) % k.length]); hud.toast(TIMES[state.time].label); }
+    if (code === 'KeyT') { const k = Object.keys(PRESET_HOURS); setTime(k[(k.indexOf(state.time) + 1) % k.length]); hud.toast(clockText()); }
+    if (code === 'KeyY') { setSeason(state.season + 1); hud.toast(SEASONS[state.season].label); }
     if (code === 'KeyM') hud.toggleMap();
     if (code === 'KeyN') hud.toast(sound.toggle() ? 'Suara mati' : 'Suara nyala');
     if (code === 'KeyR') { vehicle.place(vehicle.safe.x, vehicle.safe.z, vehicle.safeHeading); camInit = true; }
@@ -235,6 +362,11 @@ async function main() {
       const dist = (near ? 5.2 : 7.4) + speed * 0.022, height = near ? 1.75 : 2.7;
       tmp.set(p.x - fx * dist, p.y + height, p.z - fz * dist);
       tmp.y = Math.max(tmp.y, gridH(grid, tmp.x, tmp.z) + 0.9, 0.9);
+      // angkat kamera bila bukit menghalangi pandangan ke mobil
+      for (let k = 0.25; k < 0.9; k += 0.2) {
+        const h = gridH(grid, p.x + (tmp.x - p.x) * k, p.z + (tmp.z - p.z) * k) + 0.4;
+        tmp.y = Math.max(tmp.y, p.y + 0.9 + (h - p.y - 0.9) / k);
+      }
       if (camInit) camPos.copy(tmp); else camPos.lerp(tmp, 1 - Math.exp(-dt * 14));
       camera.position.copy(camPos);
       look.set(p.x + fx * 3, p.y + 0.95, p.z + fz * 3);
@@ -285,30 +417,44 @@ async function main() {
   function updateArms(dt) {
     for (const a of built.arms) {
       if (!a.d.alive) continue;
-      const dist = Math.hypot(vehicle.pos.x - a.d.x, vehicle.pos.z - a.d.z);
-      // terbuka bila mendekat pelan; bila ngebut, palang tertabrak
-      const open = dist < 16 && Math.abs(vehicle.speed) < 17 ? 1 : 0;
+      const near = (q) => Math.hypot(q.x - a.d.x, q.z - a.d.z) < 16;
+      // terbuka untuk lalu lintas, polisi, dan pemain yang pelan; bila ngebut, palang tertabrak
+      const open = (near(vehicle.pos) && Math.abs(vehicle.speed) < 17) || traffic.cars.some((c) => near(c.f.pos)) || police.positions().some((u) => near(u.p)) ? 1 : 0;
       a.d.open = lerp(a.d.open, open, 1 - Math.exp(-dt * 3.5));
       a.arm.rotation.z = a.d.open * 1.45;
       a.d.top = a.d.open > 0.6 ? -10 : 1.4;
     }
   }
 
-  function updateLOD() {
-    const q = QUALITY[state.quality], p = camera.position;
-    for (const l of veg.lods) {
-      const near = Math.hypot(l.c.x - p.x, l.c.z - p.z) - l.r < l.d * q.lod * 0.5;
-      l.hi.visible = near; l.lo.visible = !near;
-    }
-    for (const m of veg.detail) {
-      const s = m.boundingSphere;
-      m.visible = Math.hypot(s.center.x - p.x, s.center.z - p.z) - s.radius * 0.7 < q.grass;
-    }
+  // ---------- LOD & culling ----------
+  const culling = new CullingManager();
+  for (const m of terrain) {
+    const s = m.userData.lods[0].boundingSphere;
+    culling.addLOD(s.center, s.radius * 0.6, [45, 260, 620], (level) => { m.geometry = level ? m.userData.lods[level - 1] : m.userData.detail(); });
+  }
+  for (const l of veg.lods) culling.addLOD(l.c, l.r * 0.75, [105], (level) => { l.hi.visible = level === 0; l.lo.visible = level > 0; });
+  for (const m of veg.detail) culling.addFar(m, 240);
+  for (const m of veg.bushMeshes) culling.addFar(m, 430);
+  for (const m of veg.rockMeshes) culling.addFar(m, 900);
+  for (const m of built.detailMeshes) culling.addFar(m, 650);
+  for (const m of roads.railMeshes) culling.addFar(m, 500);
+  for (const l of props.lampGroups) culling.addFar(l.group, 700, l.sphere);
+
+  function updateStats() {
+    const i = renderer.info.render, c = culling.stats, t = traffic.stats;
+    $('stats').textContent = `FPS ${Math.round(fps)}
+draw call ${i.calls}
+segitiga ${(i.triangles / 1e6).toFixed(2)} jt
+petak dalam pandangan ${c.inView}/${c.chunks}
+LOD detail/dekat/sedang/jauh ${c.levels.join('/')}
+lalu lintas digambar ${t.drawn}/${t.total} (dekat ${t.near}, jauh ${t.far})
+polisi ${police.units.filter((u) => u.mode !== 'off').length}
+LOD & culling: ${culling.enabled ? 'aktif' : 'mati'} (L)`;
   }
 
   // ---------- Loop ----------
-  const hidden = [...veg.detail, debris.mesh, dust.points, sparks.points];
-  let last = performance.now(), frame = 0, simTime = 0, fps = 60, lodT = 0;
+  const hidden = [...veg.detail, debris.mesh, dust.points, sparks.points, grass.mesh];
+  let last = performance.now(), frame = 0, simTime = 0, fps = 60, lodT = 0, statT = 0;
 
   function step(dt) {
     simTime += dt; uniforms.uTime.value = simTime;
@@ -339,7 +485,24 @@ async function main() {
       debris.update(dt);
       props.update(simTime, dt, vehicle.pos);
     }
+    if (state.mode !== 'pause') updateClock(dt);
     updateCamera(dt, simTime);
+    grass.update(camera, vehicle.pos);
+    water.follow(camera.position);
+    if (state.mode !== 'pause') {
+      // lalu lintas selalu berjalan; polisi hanya saat mengemudi di luar balapan
+      const obstacles = [vehicle.pos];
+      if (race.active) for (const r of race.rivals) obstacles.push(r.car.group.position);
+      for (const u of police.positions()) obstacles.push(u.p);
+      traffic.update(dt, vehicle.pos, camera, obstacles);
+      traffic.render(camera, QUALITY[state.quality].carLod);
+      if (state.mode === 'drive') {
+        police.enabled = state.police && !race.active;
+        police.update(dt, simTime, vehicle, camera);
+        collideTraffic();
+      }
+    }
+    sound.siren(state.mode === 'drive' && police.stars ? clamp(1 - (police.nearest ?? 999) / 220, 0.1, 1) : 0);
     dust.flush(); sparks.flush();
     sound.update(vehicle.speed, inp.throttle, vehicle.slip, vehicle.boosting);
 
@@ -350,19 +513,29 @@ async function main() {
     sun.position.set(sx + sunDir.x * 320, vehicle.pos.y + Math.max(sunDir.y, 0.18) * 320, sz + sunDir.z * 320);
 
     lodT -= dt;
-    if (lodT <= 0) { lodT = 0.2; updateLOD(); }
+    if (lodT <= 0) { lodT = 0.2; const q = QUALITY[state.quality]; culling.update(camera, q.lod, q.grass / 240); }
+    statT -= dt;
+    if (state.stats && statT <= 0) { statT = 0.4; updateStats(); }
     hud.update(dt, {
       speed: vehicle.speed, gear: sound.gear ?? 1, boost: vehicle.boost, zone: zoneName(vehicle.pos.x, vehicle.pos.z), surface: vehicle.surface.label,
-      score: state.score, broken: state.broken, race: race.active ? race : null, x: vehicle.pos.x, z: vehicle.pos.z, heading: vehicle.heading,
+      clock: clockText(), score: state.score, broken: state.broken, race: race.active ? race : null, police, traffic: traffic.cars, time: simTime, x: vehicle.pos.x, z: vehicle.pos.z, heading: vehicle.heading,
     });
   }
 
+  const headPos = new THREE.Vector3(), headDir = new THREE.Vector3(), sunCol = new THREE.Color(), amb = new THREE.Color();
   function draw() {
-    const t = TIMES[state.time];
+    const sn = SEASONS[state.season];
     const under = camera.position.y < 0 ? 0.6 : 0;
+    const fx = Math.sin(vehicle.heading), fz = Math.cos(vehicle.heading);
+    headPos.set(vehicle.pos.x + fx * 2.3, vehicle.pos.y + 0.9, vehicle.pos.z + fz * 2.3);
+    headDir.set(fx, -0.05, fz).normalize();
+    sunCol.copy(sky_.color).multiplyScalar(sky_.int * 0.42);
+    amb.copy(sky_.fog).multiplyScalar(0.5);
+    renderer.info.reset();
     pipe.render({
-      time: simTime, sunDir, sunColor: sun.color, rays: state.time === 'senja' ? 1 : state.time === 'siang' ? 0.55 : 0.25,
-      exposure: t.exposure, blur: clamp((Math.abs(vehicle.speed) - 12) / 45, 0, 1) * 0.55, boost: vehicle.boosting ? 1 : 0, hidden, under,
+      time: simTime, sunDir, sunColor: sun.color, rays: sky_.rays,
+      exposure: sky_.exposure, blur: clamp((Math.abs(vehicle.speed) - 12) / 45, 0, 1) * 0.55, boost: vehicle.boosting ? 1 : 0, hidden, under,
+      fog: { light: sun, density: sky_.vfog * sn.haze, sunCol, amb, lamps: props.lamps, headPos, headDir, head: headlight.intensity / 700 },
     });
     uniforms.uSunDirV.value.copy(sunDir).transformDirection(camera.matrixWorldInverse);
   }
@@ -375,10 +548,10 @@ async function main() {
     // turunkan kualitas otomatis bila lambat (sekali saja)
     fps = lerp(fps, 1 / Math.max(dt, 0.001), 0.02);
     if (++frame === 400 && fps < 28 && state.quality === 'sedang') { setQuality('rendah'); hud.toast('Kualitas diturunkan agar lancar', 2.5); }
-    $('fps').textContent = Math.round(fps);
+    $('fps').textContent = Math.round(fps) + ' fps';
   }
 
-  setTime('siang');
+  setSeason(0, true);
   setQuality('sedang');
   addEventListener('resize', resize);
   hud.show('title');
@@ -388,7 +561,7 @@ async function main() {
 
   // kait untuk pengujian otomatis
   window.__game = {
-    state, vehicle, race, hud, setTime, setQuality, scene, renderer, camera, col, veg, built, draw, pipe,
+    state, vehicle, race, hud, setTime, setSeason, setQuality, scene, renderer, camera, col, veg, built, draw, pipe, traffic, police, culling, graph,
     tick(n = 1, dt = 1 / 30, render = true) { for (let i = 0; i < n; i++) { step(dt); if (render && i === n - 1) draw(); } },
   };
 }

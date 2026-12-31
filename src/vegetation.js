@@ -4,34 +4,54 @@ import { mulberry32, GeoBuilder, C, fbm, smooth } from './util.js';
 import { leafTexture } from './textures.js';
 import { WORLD, ZONES, nearestRoad, riverDist, coastZ, westX, paddyLevel, LAKE } from './layout.js';
 import { gridH, uniforms } from './terrain.js';
+import { snowPatch } from './season.js';
 
-export const wind = (mat, amp, translucency = 0) => {
+// Angin + musim + translucency (cahaya tembus / subsurface) untuk semua tumbuhan.
+// kind: 'broad' (gugur & berbunga), 'ever' (hijau abadi), 'grass', 'wood'
+export const wind = (mat, amp, translucency = 0, kind = 'ever') => {
   mat.onBeforeCompile = (s) => {
-    s.uniforms.uTime = uniforms.uTime;
-    s.uniforms.uSunDirV = uniforms.uSunDirV;
+    Object.assign(s.uniforms, {
+      uTime: uniforms.uTime, uSunDirV: uniforms.uSunDirV, uSunTrans: uniforms.uSunTrans,
+      uSnow: uniforms.uSnow, uAutumn: uniforms.uAutumn, uSpring: uniforms.uSpring, uDry: uniforms.uDry,
+    });
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <common>', '#include <common>\nuniform float uTime; varying float vSeed; varying float vUp;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 #ifdef USE_INSTANCING
   vec3 ip = instanceMatrix[3].xyz;
 #else
   vec3 ip = vec3(0.0);
 #endif
+  vSeed = fract(sin(dot(floor(ip.xz), vec2(12.9898,78.233)))*43758.5453);
+  vUp = normalize(objectNormal).y;
   float sway = max(position.y,0.0)*${amp.toFixed(4)};
   transformed.x += sin(uTime*1.7 + ip.x*0.13 + position.y*0.6)*sway;
   transformed.z += cos(uTime*1.3 + ip.z*0.11 + position.x*0.8)*sway*0.7;`);
-    if (translucency) {
-      s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform vec3 uSunDirV;')
-        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-  float back = pow(max(dot(normalize(vViewPosition)*-1.0, uSunDirV),0.0),3.0);
-  totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0,0.95,0.5) * (back*${translucency.toFixed(2)} + 0.06) * clamp(uSunDirV.z*0.0+1.0,0.0,1.0);`);
-    }
+    const season = kind === 'wood' ? '' : kind === 'broad' ? `
+  vec3 fall_ = vSeed < 0.35 ? vec3(0.95,0.55,0.03) : vSeed < 0.72 ? vec3(0.85,0.2,0.015) : vec3(0.5,0.045,0.012);
+  diffuseColor.rgb = mix(diffuseColor.rgb, fall_*lum_*6.5, uAutumn*0.94);
+  if(vSeed > 0.8) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0,0.36,0.52)*lum_*7.5, uSpring);
+  diffuseColor.rgb = mix(diffuseColor.rgb, lum_*vec3(1.7,1.35,0.6), uDry*0.35);
+  diffuseColor.rgb = mix(diffuseColor.rgb, lum_*vec3(1.15,0.85,0.65), uSnow*0.85);` : `
+  diffuseColor.rgb = mix(diffuseColor.rgb, lum_*vec3(1.9,1.45,0.55), clamp(uDry*0.6 + uAutumn*0.5, 0.0, 1.0)*${kind === 'grass' ? '0.9' : '0.15'});`;
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uSunDirV, uSunTrans; uniform float uSnow, uAutumn, uSpring, uDry; varying float vSeed; varying float vUp;')
+      .replace('#include <alphatest_fragment>', `#ifdef USE_MAP
+  { vec2 tx_ = vMapUv*256.0; vec2 ddx_ = dFdx(tx_), ddy_ = dFdy(tx_);
+    diffuseColor.a *= 1.0 + max(0.0, 0.5*log2(max(dot(ddx_,ddx_), dot(ddy_,ddy_))))*0.35; }
+#endif
+#include <alphatest_fragment>`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  float lum_ = dot(diffuseColor.rgb, vec3(0.3,0.6,0.1));${season}
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62,0.68,0.8), uSnow*smoothstep(0.1,0.85,vUp)*${kind === 'wood' ? '0.6' : '0.85'});`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+${translucency ? `  float back = pow(max(dot(-normalize(vViewPosition), uSunDirV), 0.0), 3.0);
+  float wrap = max(dot(-normal, uSunDirV), 0.0);
+  totalEmissiveRadiance += diffuseColor.rgb * uSunTrans * vec3(1.0,0.98,0.55) * (back*${translucency.toFixed(2)} + wrap*0.22 + 0.04);` : ''}`);
   };
-  mat.customProgramCacheKey = () => `wind${amp}_${translucency}`;
+  mat.customProgramCacheKey = () => `wind${amp}_${translucency}_${kind}`;
   return mat;
 };
-uniforms.uSunDirV = { value: new THREE.Vector3(0, 1, 0) };
 
 // ---------- Space colonization ----------
 function colonize(seed, { attractors, radius, height, trunk, step, influence, kill }) {
@@ -141,14 +161,15 @@ function pine(seed) {
   return { wood: wood.geometry(), leaves: leaves.geometry() };
 }
 
-function palm(seed) {
+function palm(seed, far = false) {
   const rnd = mulberry32(seed);
   const wood = new GeoBuilder(), leaves = new GeoBuilder();
   const lean = 0.5 + rnd() * 1.4, H = 7.5 + rnd() * 1.5;
   let prev = new THREE.Vector3();
-  for (let i = 1; i <= 10; i++) {
-    const t = i / 10, p = new THREE.Vector3(lean * t * t, H * t, 0);
-    tube(wood, prev, p, 0.3 - t * 0.14 + 0.03, 0.3 - t * 0.14 - 0.01, 8, C(i % 2 ? '#8b7258' : '#776049'));
+  const trunkSeg = far ? 3 : 10, leafSeg = far ? 2 : 5;
+  for (let i = 1; i <= trunkSeg; i++) {
+    const t = i / trunkSeg, p = new THREE.Vector3(lean * t * t, H * t, 0);
+    tube(wood, prev, p, 0.3 - t * 0.14 + 0.03, 0.3 - t * 0.14 - 0.01, far ? 4 : 8, C(i % 2 ? '#8b7258' : '#776049'));
     prev = p;
   }
   for (let f = 0; f < 9; f++) {
@@ -157,8 +178,8 @@ function palm(seed) {
     const at = (t, side) => [
       prev.x + dx * len * t - dz * side * 0.95, prev.y + lift * Math.sin(t * Math.PI * 0.8) - t * t * 1.7 - Math.abs(side) * 0.35,
       prev.z + dz * len * t + dx * side * 0.95];
-    for (let i = 0; i < 5; i++) {
-      const t0 = i / 5, t1 = (i + 1) / 5;
+    for (let i = 0; i < leafSeg; i++) {
+      const t0 = i / leafSeg, t1 = (i + 1) / leafSeg;
       leaves.quad(at(t0, 0), at(t1, 0), at(t1, 1), at(t0, 1), [t0, 0.5, t1, 1], new THREE.Color(0.95, 1, 0.9));
       leaves.quad(at(t0, -1), at(t1, -1), at(t1, 0), at(t0, 0), [t0, 0, t1, 0.5], new THREE.Color(0.95, 1, 0.9));
     }
@@ -280,22 +301,23 @@ export function buildVegetation(scene, grid, col, extra) {
   }
 
   const tex = { broad: leafTexture('broad', 11), pine: leafTexture('pine', 12), palm: leafTexture('palm', 13) };
-  const leafMat = (map, amp) => wind(new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, side: THREE.DoubleSide, vertexColors: true, roughness: 0.8 }), amp, 1.2);
-  const barkMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), 0.0025);
-  const mats = { oak: leafMat(tex.broad, 0.012), pine: leafMat(tex.pine, 0.008), palm: leafMat(tex.palm, 0.02) };
+  const leafMat = (map, amp, kind) => wind(new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, alphaToCoverage: true, side: THREE.DoubleSide, vertexColors: true, roughness: 0.8 }), amp, 1.3, kind);
+  const barkMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), 0.0025, 0, 'wood');
+  const mats = { oak: leafMat(tex.broad, 0.012, 'broad'), pine: leafMat(tex.pine, 0.008, 'ever'), palm: leafMat(tex.palm, 0.02, 'ever') };
   const gens = { oak: [broadleaf(3), broadleaf(8), broadleaf(15)], pine: [pine(1), pine(2)], palm: [palm(4), palm(9)] };
 
   const low = {
+    palm: [palm(4, true), palm(9, true)],
     oak: { wood: lowTrunk(3.5), leaves: lowLeaves(7, 6, 5, 3, 0.85) },
     pine: { wood: lowTrunk(3), leaves: (() => { const b = new GeoBuilder(); for (let k = 0; k < 3; k++) card(b, 0, 5, 0, 4.4, 7, k * Math.PI / 3, 0, new THREE.Color(0.85, 0.85, 0.85), [0, 3, 0]); return b.geometry(); })() },
   };
   for (const kind of ['oak', 'pine', 'palm']) gens[kind].forEach((g, v) => {
     const list = trees[kind][v];
-    scatter(scene, g.wood, barkMat, list, { name: kind + '_wood', low: low[kind]?.wood, lodDist: 190 });
-    scatter(scene, g.leaves, mats[kind], list, { name: kind + '_leaves', tint: 0.22, low: low[kind]?.leaves, lodDist: 190 });
+    scatter(scene, g.wood, barkMat, list, { name: kind + '_wood', low: kind === 'palm' ? low.palm[v].wood : low[kind].wood, lodDist: 190 });
+    scatter(scene, g.leaves, mats[kind], list, { name: kind + '_leaves', tint: 0.22, low: kind === 'palm' ? low.palm[v].leaves : low[kind].leaves, lodDist: 190 });
     for (const t of list) col.circle(t.x, t.z, t.r * (t.s ?? 1), t.y + 9);
   });
-  scatter(scene, bushGeo(), leafMat(tex.broad, 0.03), trees.bush, { name: 'bush', tint: 0.25, cast: false });
+  const bushMeshes = scatter(scene, bushGeo(), leafMat(tex.broad, 0.03, 'grass'), trees.bush, { name: 'bush', tint: 0.25, cast: false });
 
   // ---------- Pohon muda (bisa ditumbangkan) ----------
   const young = [];
@@ -311,8 +333,8 @@ export function buildVegetation(scene, grid, col, extra) {
     young.push({ x, y: y - 0.1, z, s: R(0.3, 0.46) });
   }
   const yg = broadleaf(21);
-  scatter(scene, yg.wood, barkMat, young, { name: 'young_wood' });
-  scatter(scene, yg.leaves, mats.oak, young, { name: 'young_leaves', tint: 0.2 });
+  scatter(scene, yg.wood, barkMat, young, { name: 'young_wood', low: lowTrunk(3.5), lodDist: 190 });
+  scatter(scene, yg.leaves, mats.oak, young, { name: 'young_leaves', tint: 0.2, low: lowLeaves(6, 5, 4.6, 2, 0.9), lodDist: 190 });
   for (const t of young) {
     col.destructible({ x: t.x, y: t.y, z: t.z, r: 0.45, top: 2.6, type: 'Pohon kecil', score: 40, colors: [C('#6d5440'), C('#4f7a2a'), C('#6a9a34'), C('#86ad3e')], pieces: 26, size: [0.45, 0.08, 0.28], hide: hideRefs(t.refs) });
   }
@@ -329,7 +351,7 @@ export function buildVegetation(scene, grid, col, extra) {
     if (y < 0.8 || riverDist(x, z) < 25 || Math.min(coastZ(x) - z, x - westX(z)) < 70) continue;
     grass.push({ x, y: y - 0.05, z, s: R(0.7, 1.5) });
   }
-  const bladeMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85 }), 0.16, 0.7);
+  const bladeMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85 }), 0.16, 0.7, 'grass');
   const grassMeshes = scatter(scene, tuftGeo(14, 0.55, 0.45, '#3f6420', '#9aa84a', 3), bladeMat, grass, { name: 'grass', cast: false });
 
   // ---------- Sawah: petak, pematang, padi ----------
@@ -356,7 +378,7 @@ export function buildVegetation(scene, grid, col, extra) {
   }
   const bm = new THREE.Mesh(bunds.geometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }));
   bm.receiveShadow = true; bm.name = 'paddy_bunds'; scene.add(bm);
-  const riceMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8 }), 0.14, 0.9);
+  const riceMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8 }), 0.14, 0.9, 'ever');
   const rm = [
     ...scatter(scene, tuftGeo(12, 0.75, 0.3, '#4f8a22', '#a9c94a', 5), riceMat, rice.filter((r) => !r.gold), { name: 'rice', cast: false }),
     ...scatter(scene, tuftGeo(12, 0.8, 0.3, '#a8912e', '#e3cb62', 6), riceMat, rice.filter((r) => r.gold), { name: 'rice', cast: false }),
@@ -384,7 +406,7 @@ export function buildVegetation(scene, grid, col, extra) {
     p.setXYZ(i, vx * k, vy * k * 0.75, vz * k);
   }
   rg.computeVertexNormals();
-  scatter(scene, rg, new THREE.MeshStandardMaterial({ map: extra.rockMap, normalMap: extra.rockNormal, roughness: 0.9 }), rocks, { name: 'rocks', tint: 0.2 });
+  const rockMeshes = scatter(scene, rg, snowPatch(new THREE.MeshStandardMaterial({ map: extra.rockMap, normalMap: extra.rockNormal, roughness: 0.9 })), rocks, { name: 'rocks', tint: 0.2 });
 
-  return { water, lods, detail: [...grassMeshes, ...rm], counts: { trees: Object.values(trees).flat(2).length, young: young.length, grass: grass.length, rice: rice.length }, lake: LAKE };
+  return { water, lods, bushMeshes, rockMeshes, detail: [...grassMeshes, ...rm], counts: { trees: Object.values(trees).flat(2).length, young: young.length, grass: grass.length, rice: rice.length }, lake: LAKE };
 }

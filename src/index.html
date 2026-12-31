@@ -37,6 +37,7 @@ kbd{border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:0 5px;font:
 #nitro{height:100%;background:linear-gradient(90deg,#1f7bff,#5cf2ff)}
 #info{left:16px;top:12px}
 #zone{font-size:20px;font-weight:800;font-style:italic}
+#clock{font-weight:700;color:#ffe9a8;font-variant-numeric:tabular-nums}
 #minimap{left:14px;bottom:14px;width:clamp(120px,19vw,200px);height:auto;border-radius:50%;border:3px solid rgba(255,255,255,.55);box-shadow:0 4px 18px rgba(0,0,0,.5)}
 #topright{right:14px;top:12px;display:flex;gap:8px}
 #topright button{padding:6px 12px;background:rgba(0,0,0,.4)}
@@ -46,6 +47,15 @@ kbd{border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:0 5px;font:
 #fps{right:16px;top:52px;font-size:11px;opacity:.5}
 #bigmap{position:fixed;inset:0;z-index:4;background:rgba(3,6,14,.85);display:flex;align-items:center;justify-content:center;padding:16px}
 #bigcanvas{max-width:100%;max-height:100%;border-radius:10px}
+#wanted{left:50%;top:78px;transform:translateX(-50%);text-align:center;pointer-events:none}
+#stars{font-size:30px;color:#ffd23c;letter-spacing:4px;line-height:1.1}
+#wlabel{font-weight:800;font-style:italic}
+.wtrack{width:220px;height:7px;background:rgba(0,0,0,.5);border-radius:4px;overflow:hidden;margin:4px auto 0}
+#wbar{height:100%;width:0}
+#banner{left:0;right:0;top:36%;text-align:center;pointer-events:none}
+#banner b{display:block;font-size:clamp(36px,8vw,84px);font-style:italic;font-weight:900}
+#banner span{font-size:18px}
+#stats{left:16px;top:116px;font:12px/1.5 ui-monospace,Consolas,monospace;background:rgba(0,0,0,.55);padding:8px 10px;border-radius:8px}
 .touchpad{display:none}
 body.touch .touchpad{display:flex;position:fixed;gap:10px;z-index:3}
 .touchpad button{width:66px;height:66px;border-radius:50%;padding:0;font-weight:800;font-size:12px;background:rgba(0,0,0,.35)}
@@ -70,19 +80,23 @@ body.touch #dash{bottom:170px}
   <p class="sub">Dunia terbuka: kota pesisir, jalan tol, pegunungan, desa, sawah, dan kampung nelayan.</p>
   <div class="col">
     <button id="btnFree"><b>Jelajah Bebas</b><small>Keliling peta dan hancurkan apa yang rapuh</small></button>
+    <button id="btnChase"><b>Kejar-kejaran Polisi</b><small>Mulai sebagai buronan bintang 2, loloskan diri</small></button>
     <div class="col" id="races"></div>
   </div>
   <div class="keys">
-    <kbd>W A S D</kbd> / panah: kemudi &nbsp; <kbd>Spasi</kbd> drift &nbsp; <kbd>Shift</kbd> nitro &nbsp; <kbd>C</kbd> kamera &nbsp; <kbd>T</kbd> waktu &nbsp; <kbd>M</kbd> peta &nbsp; <kbd>R</kbd> reset &nbsp; <kbd>1-8</kbd> teleport &nbsp; <kbd>N</kbd> suara &nbsp; <kbd>Esc</kbd> jeda
+    <kbd>W A S D</kbd> / panah: kemudi &nbsp; <kbd>Spasi</kbd> drift &nbsp; <kbd>Shift</kbd> nitro &nbsp; <kbd>C</kbd> kamera &nbsp; <kbd>T</kbd> waktu &nbsp; <kbd>Y</kbd> musim &nbsp; <kbd>M</kbd> peta &nbsp; <kbd>R</kbd> reset &nbsp; <kbd>1-8</kbd> teleport &nbsp; <kbd>N</kbd> suara &nbsp; <kbd>F3</kbd> statistik &nbsp; <kbd>L</kbd> LOD &nbsp; <kbd>Esc</kbd> jeda
   </div>
 </section>
 
 <div id="hud" hidden>
-  <div id="info"><div id="zone"></div><div id="surface"></div><div>Skor <b id="score">0</b> &nbsp;·&nbsp; Hancur <b id="broken">0</b></div></div>
+  <div id="info"><div id="zone"></div><div id="clock"></div><div id="surface"></div><div>Skor <b id="score">0</b> &nbsp;·&nbsp; Hancur <b id="broken">0</b></div></div>
   <div id="raceinfo" hidden><div>Waktu<b id="rtime">0:00.0</b></div><div>Checkpoint<b id="rcp">0/0</b></div><div>Posisi<b id="rpos">4/4</b></div></div>
   <div id="topright"><button id="btnMap">Peta</button><button id="btnPause">Jeda</button></div>
   <div id="fps"></div>
   <div id="toast"></div>
+  <div id="wanted" hidden><div id="stars"></div><div id="wlabel"></div><div class="wtrack"><div id="wbar"></div></div></div>
+  <div id="banner" hidden><b id="bannerTitle"></b><span id="bannerSub"></span></div>
+  <pre id="stats" hidden></pre>
   <canvas id="minimap" width="200" height="200"></canvas>
   <div id="dash"><div id="speed">0</div><small>km/j &nbsp; gigi <b id="gear">1</b></small><div class="nbar"><div id="nitro"></div></div><small>NITRO</small></div>
   <div class="touchpad" id="tleft"><button data-touch="left">KIRI</button><button data-touch="right">KANAN</button></div>
@@ -92,8 +106,13 @@ body.touch #dash{bottom:170px}
 <section id="pause" class="screen center" hidden>
   <h2>Jeda</h2>
   <div class="row">
-    <label>Waktu <select id="selTime"><option value="siang">Siang</option><option value="senja">Senja</option><option value="malam">Malam</option></select></label>
+    <label>Waktu <select id="selTime"><option value="pagi">Pagi</option><option value="siang" selected>Siang</option><option value="senja">Senja</option><option value="malam">Malam</option></select></label>
+    <label>Jam berjalan <select id="selSpeed"><option value="0">Diam</option><option value="1" selected>Normal</option><option value="10">Cepat</option></select></label>
+    <label>Musim <select id="selSeason"><option value="0">Semi</option><option value="1">Panas</option><option value="2">Gugur</option><option value="3">Dingin</option></select></label>
     <label>Kualitas <select id="selQuality"><option value="rendah">Rendah</option><option value="sedang">Sedang</option><option value="tinggi">Tinggi</option></select></label>
+    <label>Lalu lintas <select id="selTraffic"><option value="0">Mati</option><option value="24">Sepi</option><option value="46" selected>Normal</option><option value="66">Ramai</option></select></label>
+    <label>Polisi <select id="selPolice"><option value="on">Aktif</option><option value="off">Mati</option></select></label>
+    <button id="btnStats">Statistik</button>
   </div>
   <p class="sub">Teleport ke:</p>
   <div class="row">

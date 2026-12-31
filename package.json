@@ -1,11 +1,12 @@
 {
   "name": "teluk-nusa-racing",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Game balap 3D open world di browser (Three.js)",
   "scripts": {
     "build": "node tools/build.mjs",
     "export": "node tools/export.mjs",
-    "test": "node tools/test.mjs"
+    "test": "node tools/test.mjs",
+    "exe": "npm run build && node tools/exe.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

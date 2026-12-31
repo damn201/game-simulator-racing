@@ -22,6 +22,9 @@ export class Sound {
       };
       this.skid = loop('bandpass', 1500, 6);
       this.wind = loop('lowpass', 500, 0.7);
+      const so = c.createOscillator(); so.type = 'triangle'; so.frequency.value = 700;
+      const sg = c.createGain(); sg.gain.value = 0; so.connect(sg); sg.connect(this.master); so.start();
+      this.sirenNode = { o: so, g: sg };
     } catch { this.ctx = null; }
   }
   toggle() { this.muted = !this.muted; if (this.master) this.master.gain.value = this.muted ? 0 : 0.35; return this.muted; }
@@ -38,6 +41,12 @@ export class Sound {
     this.eng.gain.setTargetAtTime(0.11 + throttle * 0.1 + this.rpm * 0.05, t, 0.06);
     this.skid.g.gain.setTargetAtTime(Math.min(0.28, Math.max(0, Math.abs(slip) - 4) * 0.03), t, 0.05);
     this.wind.g.gain.setTargetAtTime(Math.min(0.35, v / 180), t, 0.1);
+  }
+  siren(level) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.sirenNode.o.frequency.setTargetAtTime(Math.floor(t * 2.2) % 2 ? 960 : 660, t, 0.05);
+    this.sirenNode.g.gain.setTargetAtTime(level * 0.22, t, 0.1);
   }
   hit(power, kind = 'crash') {
     if (!this.ctx || this.muted) return;

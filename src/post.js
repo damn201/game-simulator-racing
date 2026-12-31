@@ -21,10 +21,54 @@ export class Pipeline {
     this.rtComp = new THREE.WebGLRenderTarget(4, 4, hdr);
     this.rtRefl = new THREE.WebGLRenderTarget(4, 4, hdr);
     this.rtAO = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
+    this.rtFog = new THREE.WebGLRenderTarget(4, 4, { ...hdr, depthBuffer: false });
     this.bloom = Array.from({ length: 5 }, () => new THREE.WebGLRenderTarget(4, 4, { ...hdr, depthBuffer: false }));
     this.mirror = new THREE.PerspectiveCamera();
     this.prevVP = new THREE.Matrix4();
-    this.opts = { refl: true, ao: true, rays: true, blur: true };
+    this.opts = { refl: true, ao: true, rays: true, blur: true, vfog: true };
+
+    this.fog = pass(`
+precision highp sampler2DShadow;
+uniform sampler2D tDepth; uniform sampler2DShadow tShadow; uniform mat4 uInvVP, uShadowMat;
+uniform vec3 uCamPos, uSunDir, uSunCol, uAmb, uHeadPos, uHeadDir; uniform vec4 uLights[4];
+uniform float uDensity, uBase, uTime, uHead; varying vec2 vUv;
+float h13(vec3 p){ p=fract(p*0.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
+float n3(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(h13(i),h13(i+vec3(1,0,0)),f.x), mix(h13(i+vec3(0,1,0)),h13(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h13(i+vec3(0,0,1)),h13(i+vec3(1,0,1)),f.x), mix(h13(i+vec3(0,1,1)),h13(i+vec3(1,1,1)),f.x),f.y),f.z); }
+void main(){
+  float d=texture2D(tDepth,vUv).x;
+  vec4 wp=uInvVP*vec4(vUv*2.0-1.0,d*2.0-1.0,1.0); wp/=wp.w;
+  vec3 rv=wp.xyz-uCamPos; float len=length(rv); vec3 rd=rv/len;
+  float maxD = d>=0.99999 ? 170.0 : min(len,170.0);
+  float jit=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
+  float mu=dot(rd,uSunDir), g=0.6;
+  float phase=(1.0-g*g)/pow(1.0+g*g-2.0*g*mu,1.5)*0.28;
+  vec3 S=vec3(0.0); float T=1.0;
+  const float N=20.0;
+  for(float i=0.0;i<N;i+=1.0){
+    float a0=i/N, a1=(i+1.0)/N, am=(i+jit)/N;
+    float t=maxD*am*am, ds=maxD*(a1*a1-a0*a0);
+    vec3 p=uCamPos+rd*t;
+    float dens=uDensity*exp(-max(p.y-uBase,0.0)*0.11)*(0.25+1.5*n3(p*0.05+vec3(uTime*0.12,0.0,uTime*0.05)));
+    vec4 sc=uShadowMat*vec4(p,1.0); sc.xyz/=sc.w;
+    float lit=1.0;
+    if(sc.x>0.0&&sc.x<1.0&&sc.y>0.0&&sc.y<1.0&&sc.z<1.0) lit=texture(tShadow, vec3(sc.xy, sc.z-0.0015));
+    vec3 L=uSunCol*phase*lit + uAmb;
+    for(int j=0;j<4;j++){ vec3 dl=uLights[j].xyz-p; float r2=dot(dl,dl);
+      L+=vec3(1.0,0.68,0.36)*uLights[j].w*9.0/(3.0+r2) * smoothstep(0.35,0.8,dl.y/sqrt(r2+0.01)); }
+    if(uHead>0.0){ vec3 hp=p-uHeadPos; float hl=length(hp);
+      L+=vec3(0.75,0.85,1.0)*uHead*smoothstep(0.88,0.985,dot(hp/max(hl,0.01),uHeadDir))*14.0/(6.0+hl*hl*0.12); }
+    float a=1.0-exp(-dens*ds);
+    S+=T*a*L; T*=1.0-a;
+  }
+  gl_FragColor=vec4(S,T);
+}`, {
+      tDepth: { value: null }, tShadow: { value: null }, uInvVP: { value: new THREE.Matrix4() }, uShadowMat: { value: new THREE.Matrix4() },
+      uCamPos: { value: new THREE.Vector3() }, uSunDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Color() }, uAmb: { value: new THREE.Color() },
+      uHeadPos: { value: new THREE.Vector3() }, uHeadDir: { value: new THREE.Vector3(0, 0, 1) }, uHead: { value: 0 },
+      uLights: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) }, uDensity: { value: 0 }, uBase: { value: 5 }, uTime: { value: 0 },
+    });
 
     this.copy = pass(`uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor=texture2D(t,vUv); }`, { t: { value: null } });
 
@@ -61,7 +105,7 @@ void main(){ vec3 c=vec3(0.0); float w=0.0;
   gl_FragColor=vec4(c,1.0); }`, { t: { value: null }, uTexel: { value: new THREE.Vector2() }, uThresh: { value: 0 } });
 
     this.final = pass(`
-uniform sampler2D tColor,tDepth,tAO,tB0,tB1,tB2,tB3,tB4;
+uniform sampler2D tColor,tDepth,tAO,tFog,tB0,tB1,tB2,tB3,tB4; uniform float uFogOn;
 uniform mat4 uInvVP, uPrevVP; uniform vec2 uSunUv, uRes; uniform float uRays, uBlur, uExposure, uTime, uBoost, uAO, uUnder;
 uniform vec3 uRayColor; varying vec2 vUv;
 vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }
@@ -82,6 +126,10 @@ void main(){
   if(uAO>0.5){ vec2 e=1.0/uRes; float a=0.0;
     for(int i=-1;i<=2;i++) for(int j=-1;j<=2;j++) a+=texture2D(tAO,vUv+(vec2(i,j)-0.5)*e*1.6).r;
     col*=a/16.0; }
+  // volumetric fog (setengah resolusi, dihaluskan)
+  if(uFogOn>0.5){ vec2 e=1.0/uRes; vec4 f=vec4(0.0);
+    for(int i=-1;i<=2;i++) for(int j=-1;j<=2;j++) f+=texture2D(tFog,vUv+(vec2(i,j)-0.5)*e);
+    f/=16.0; col=col*f.a+f.rgb; }
   // volumetric light (god rays) dari piksel langit menuju matahari
   if(uRays>0.001){
     vec2 delta=(uSunUv-vUv)/32.0; vec2 uv=vUv+delta*jit; float acc=0.0, dec=1.0;
@@ -105,7 +153,7 @@ void main(){
   col+=(fract(sin(dot(gl_FragCoord.xy+uTime,vec2(12.9898,78.233)))*43758.5453)-0.5)/160.0;
   gl_FragColor=vec4(col,1.0);
 }`, {
-      tColor: { value: null }, tDepth: { value: null }, tAO: { value: null }, tB0: { value: null }, tB1: { value: null }, tB2: { value: null }, tB3: { value: null }, tB4: { value: null },
+      tColor: { value: null }, tDepth: { value: null }, tAO: { value: null }, tFog: { value: null }, uFogOn: { value: 0 }, tB0: { value: null }, tB1: { value: null }, tB2: { value: null }, tB3: { value: null }, tB4: { value: null },
       uInvVP: { value: new THREE.Matrix4() }, uPrevVP: { value: new THREE.Matrix4() }, uSunUv: { value: new THREE.Vector2() }, uRes: { value: new THREE.Vector2() },
       uRays: { value: 0 }, uBlur: { value: 0.5 }, uExposure: { value: 1 }, uTime: { value: 0 }, uBoost: { value: 0 }, uAO: { value: 1 }, uRayColor: { value: new THREE.Color() }, uUnder: { value: 0 },
     });
@@ -117,6 +165,7 @@ void main(){
     this.rtScene.setSize(W, H); this.rtComp.setSize(W, H);
     this.rtRefl.setSize(W >> 1, H >> 1);
     this.rtAO.setSize(W >> 1, H >> 1);
+    this.rtFog.setSize(W >> 1, H >> 1);
     this.bloom.forEach((b, i) => b.setSize(Math.max(2, W >> (i + 1)), Math.max(2, H >> (i + 1))));
   }
 
@@ -157,7 +206,7 @@ void main(){
     hidden.forEach((o, i) => (o.visible = vis[i]));
   }
 
-  render({ time, sunDir, sunColor, rays, exposure, blur, boost, hidden, under }) {
+  render({ time, sunDir, sunColor, rays, exposure, blur, boost, hidden, under, fog }) {
     const { renderer, camera } = this;
     const wu = this.water.uniforms;
     wu.uUseRefl.value = this.opts.refl ? 1 : 0;
@@ -191,6 +240,22 @@ void main(){
       this.draw(this.ao, this.rtAO);
     }
 
+    const fogOn = this.opts.vfog && fog && fog.density > 0.0004 && !under;
+    if (fogOn) {
+      const u = this.fog.uniforms, l = fog.light;
+      u.tDepth.value = this.rtScene.depthTexture;
+      u.tShadow.value = l.shadow.map?.depthTexture ?? null;
+      u.uShadowMat.value.copy(l.shadow.matrix);
+      u.uInvVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).invert();
+      u.uCamPos.value.copy(camera.position);
+      u.uSunDir.value.copy(sunDir);
+      u.uSunCol.value.copy(fog.sunCol); u.uAmb.value.copy(fog.amb);
+      u.uDensity.value = fog.density; u.uTime.value = time;
+      fog.lamps.forEach((lamp, i) => u.uLights.value[i].set(lamp.position.x, lamp.position.y, lamp.position.z, lamp.intensity / 95));
+      u.uHeadPos.value.copy(fog.headPos); u.uHeadDir.value.copy(fog.headDir); u.uHead.value = fog.head;
+      this.draw(this.fog, this.rtFog);
+    }
+
     let src = this.rtComp;
     this.bloom.forEach((b, i) => {
       const u = this.down.uniforms;
@@ -215,6 +280,7 @@ void main(){
     u.uExposure.value = exposure; u.uTime.value = time % 10; u.uBoost.value = boost; u.uAO.value = this.opts.ao ? 1 : 0;
     u.uRes.value.set(this.w >> 1, this.h >> 1);
     u.uUnder.value = under;
+    u.tFog.value = this.rtFog.texture; u.uFogOn.value = fogOn ? 1 : 0;
     this.draw(this.final, null);
   }
 }

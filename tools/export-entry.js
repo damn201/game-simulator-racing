@@ -77,6 +77,7 @@ window.__export = async (save) => {
     else if (o.isMesh && !o.visible) o.visible = true;
   });
   drop.forEach((o) => o.removeFromParent());
+  scene.traverse((o) => { o.userData = {}; }); // data LOD internal jangan ikut ke file
   // indeks ulang geometri agar file lebih kecil
   const done = new Set();
   scene.traverse((o) => {

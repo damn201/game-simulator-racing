@@ -2,13 +2,7 @@
 // dan air dengan refleksi planar, refraksi, serta busa pantai.
 import * as THREE from 'three';
 import { uniforms } from './terrain.js';
-import { WORLD } from './layout.js';
-
-export const TIMES = {
-  siang: { label: 'Siang', sun: [0.45, 0.72, 0.35], color: '#fff1dc', int: 3.3, hemi: 0.75, sky: '#bcd6ff', ground: '#6b5a3e', fog: '#a9c4de', density: 0.00052, exposure: 0.95, night: 0, cover: 0.46 },
-  senja: { label: 'Senja', sun: [-0.86, 0.14, 0.34], color: '#ffa35c', int: 3.0, hemi: 0.55, sky: '#8f7fb8', ground: '#5a3d32', fog: '#c9907c', density: 0.0008, exposure: 1.0, night: 0.45, cover: 0.52 },
-  malam: { label: 'Malam', sun: [-0.3, 0.6, -0.5], color: '#8fa8e8', int: 0.55, hemi: 0.42, sky: '#3b4f86', ground: '#141823', fog: '#111a30', density: 0.0009, exposure: 1.15, night: 1, cover: 0.38 },
-};
+import { WORLD, RIVER, riverDist, segDist } from './layout.js';
 
 const NOISE_GLSL = `
 float hash13(vec3 p){ p=fract(p*0.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
@@ -52,13 +46,15 @@ float density(vec3 p){
 void main(){
   vec3 d=normalize(vDir), s=normalize(uSun);
   vec3 col=atmosphere(d,s);
-  if(uNight>0.6){
-    col=mix(vec3(0.014,0.022,0.055), vec3(0.002,0.004,0.016), clamp(d.y*1.6,0.0,1.0));
+  float nk=smoothstep(0.5,0.92,uNight);
+  float m=dot(d,s);
+  col+=vec3(1.0,0.85,0.6)*smoothstep(0.99965,0.9999,m)*22.0*smoothstep(-0.02,0.08,d.y)*(1.0-nk);
+  if(nk>0.0){
+    vec3 nc=mix(vec3(0.014,0.022,0.055), vec3(0.002,0.004,0.016), clamp(d.y*1.6,0.0,1.0));
     vec3 sp=d*260.0; float st=hash13(floor(sp));
-    col+=vec3(0.9,0.95,1.0)*step(0.9965,st)*smoothstep(0.5,0.1,length(fract(sp)-0.5))*(0.6+0.4*sin(uTime*3.0+st*900.0))*step(0.02,d.y);
-    float m=dot(d,s); col+=vec3(0.8,0.86,1.0)*(smoothstep(0.99955,0.9997,m)*(0.75+0.35*noise3(d*220.0))*1.6 + pow(max(m,0.0),350.0)*0.12);
-  } else {
-    float m=dot(d,s); col+=vec3(1.0,0.85,0.6)*smoothstep(0.99965,0.9999,m)*22.0*smoothstep(-0.02,0.08,d.y);
+    nc+=vec3(0.9,0.95,1.0)*step(0.9965,st)*smoothstep(0.5,0.1,length(fract(sp)-0.5))*(0.6+0.4*sin(uTime*3.0+st*900.0))*step(0.02,d.y);
+    nc+=vec3(0.8,0.86,1.0)*(smoothstep(0.99955,0.9997,m)*(0.75+0.35*noise3(d*220.0))*1.6 + pow(max(m,0.0),350.0)*0.12);
+    col=mix(col,nc,nk);
   }
   if(d.y>0.015 && uSteps>0){
     float t0=900.0/d.y, t1=1420.0/d.y;
@@ -66,8 +62,8 @@ void main(){
     float dt=(t1-t0)/float(uSteps);
     float jit=hash13(vec3(gl_FragCoord.xy,fract(uTime)));
     float T=1.0; vec3 L=vec3(0.0);
-    vec3 sunC = uNight>0.6 ? vec3(0.08,0.1,0.18) : mix(vec3(1.5,0.62,0.3), vec3(1.25,1.18,1.08), smoothstep(0.05,0.5,s.y));
-    vec3 amb = uNight>0.6 ? vec3(0.012,0.018,0.04) : mix(vec3(0.3,0.24,0.36), vec3(0.45,0.56,0.74), smoothstep(0.05,0.5,s.y));
+    vec3 sunC = mix(mix(vec3(1.5,0.62,0.3), vec3(1.25,1.18,1.08), smoothstep(0.05,0.5,s.y)), vec3(0.08,0.1,0.18), nk);
+    vec3 amb = mix(mix(vec3(0.3,0.24,0.36), vec3(0.45,0.56,0.74), smoothstep(0.05,0.5,s.y)), vec3(0.012,0.018,0.04), nk);
     float phase=0.55+0.9*pow(max(dot(d,s),0.0),6.0);
     for(int i=0;i<64;i++){
       if(i>=uSteps || T<0.03) break;
@@ -135,7 +131,20 @@ export function makeWater(grid, paddies) {
   const data = new Uint8Array(grid.nx * grid.nz * 4);
   for (let i = 0; i < grid.h.length; i++) {
     const v = THREE.MathUtils.clamp((grid.h[i] + 16) / 32, 0, 1) * 255;
-    data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = v; data[i * 4 + 3] = 255;
+    // G,B = arah arus sungai (hulu -> hilir) untuk animasi normal
+    const x = WORLD.minX + (i % grid.nx) * grid.step, z = WORLD.minZ + Math.floor(i / grid.nx) * grid.step;
+    let fx = 0, fz = 0;
+    const rd = riverDist(x, z);
+    if (rd < 40) {
+      let best = 1e9;
+      for (let s = 0; s < RIVER.length - 1; s++) {
+        const [d] = segDist(x, z, RIVER[s][0], RIVER[s][1], RIVER[s + 1][0], RIVER[s + 1][1]);
+        if (d < best) { best = d; const l = Math.hypot(RIVER[s + 1][0] - RIVER[s][0], RIVER[s + 1][1] - RIVER[s][1]); fx = (RIVER[s + 1][0] - RIVER[s][0]) / l; fz = (RIVER[s + 1][1] - RIVER[s][1]) / l; }
+      }
+      const k = THREE.MathUtils.clamp((40 - rd) / 14, 0, 1) * THREE.MathUtils.clamp((600 - z) / 60, 0, 1);
+      fx *= k; fz *= k;
+    }
+    data[i * 4] = v; data[i * 4 + 1] = 128 + fx * 127; data[i * 4 + 2] = 128 + fz * 127; data[i * 4 + 3] = 255;
   }
   const hmap = new THREE.DataTexture(data, grid.nx, grid.nz);
   hmap.magFilter = hmap.minFilter = THREE.LinearFilter; hmap.needsUpdate = true;
@@ -148,13 +157,30 @@ export function makeWater(grid, paddies) {
   };
   const mk = (paddy) => new THREE.ShaderMaterial({
     uniforms: { ...base, uPaddy: { value: paddy ? 1 : 0 } },
-    vertexShader: `uniform float uTime, uPaddy; uniform mat4 uTexMat; varying vec3 vW; varying vec4 vRefl; varying float vViewZ;
+    vertexShader: `uniform float uTime, uPaddy; uniform mat4 uTexMat; uniform sampler2D tHeight;
+varying vec3 vW; varying vec4 vRefl; varying float vViewZ; varying vec3 vWave; varying float vCrest;
 void main(){ vec4 w=modelMatrix*vec4(position,1.0);
-  if(uPaddy<0.5){ w.y += (sin(w.x*0.06+uTime*0.9)*0.5+sin(w.z*0.09+uTime*1.3)*0.5)*0.09; }
+  vWave=vec3(0.0); vCrest=0.0;
+  if(uPaddy<0.5){
+    vec4 hm=texture2D(tHeight, (w.xz-vec2(${WORLD.minX}.0,${WORLD.minZ}.0))/vec2(${WORLD.maxX - WORLD.minX}.0,${WORLD.maxZ - WORLD.minZ}.0));
+    float depth=max(16.0-hm.r*32.0, 0.0), river=length(hm.gb*2.0-1.0);
+    float amp=smoothstep(0.4,7.0,depth)*(1.0-clamp(river,0.0,1.0))*(1.0-smoothstep(150.0,520.0,distance(w.xz,cameraPosition.xz)));
+    vec2 p0=w.xz; vec2 grad=vec2(0.0); float hgt=0.0; vec2 shift=vec2(0.0);
+    // tiga gelombang Gerstner
+    for(int i=0;i<3;i++){
+      vec2 dir = i==0 ? vec2(0.33,-0.944) : i==1 ? vec2(0.8,-0.6) : vec2(-0.35,-0.937);
+      float L = i==0 ? 34.0 : i==1 ? 19.0 : 11.0;
+      float A = (i==0 ? 0.3 : i==1 ? 0.15 : 0.075)*amp;
+      float k=6.2831853/L, ph=k*dot(dir,p0) - sqrt(9.8*k)*uTime;
+      hgt+=A*sin(ph); shift+=dir*A*0.8*cos(ph); grad+=dir*A*k*cos(ph);
+    }
+    w.xz+=shift; w.y+=hgt + sin(p0.x*0.21+uTime*1.6)*0.015;
+    vWave=vec3(grad.x, hgt, grad.y); vCrest=smoothstep(0.16,0.45,hgt);
+  }
   vW=w.xyz; vRefl=uTexMat*vec4(w.x,0.0,w.z,1.0); vec4 v=viewMatrix*w; vViewZ=-v.z; gl_Position=projectionMatrix*v; }`,
     fragmentShader: `
 uniform sampler2D tScene,tDepth,tRefl,tNormal,tHeight; uniform vec2 uRes,uNearFar; uniform float uTime,uDensity,uPaddy,uUseRefl,uNight;
-uniform vec3 uSun,uSunColor,uFog,uDeep; varying vec3 vW; varying vec4 vRefl; varying float vViewZ;
+uniform vec3 uSun,uSunColor,uFog,uDeep; varying vec3 vW; varying vec4 vRefl; varying float vViewZ; varying vec3 vWave; varying float vCrest;
 float linZ(float d){ float n=uNearFar.x,f=uNearFar.y; return n*f/(f-d*(f-n)); }
 void main(){
   vec2 suv=gl_FragCoord.xy/uRes;
@@ -164,7 +190,19 @@ void main(){
   vec3 n1=texture2D(tNormal,p/23.0+vec2(uTime*0.022,uTime*0.013)).xyz*2.0-1.0;
   vec3 n2=texture2D(tNormal,p/7.3+vec2(-uTime*0.031,uTime*0.027)).xyz*2.0-1.0;
   float strength = uPaddy>0.5 ? 0.08 : 0.55;
-  vec3 N=normalize(vec3((n1.x+n2.x)*strength, 1.6, (n1.y+n2.y)*strength));
+  vec4 hm=texture2D(tHeight, (p-vec2(${WORLD.minX}.0,${WORLD.minZ}.0))/vec2(${WORLD.maxX - WORLD.minX}.0,${WORLD.maxZ - WORLD.minZ}.0));
+  vec2 flow = uPaddy>0.5 ? vec2(0.0) : hm.gb*2.0-1.0;
+  float fk=clamp(length(flow),0.0,1.0);
+  float streak=0.0;
+  if(fk>0.03){ // normal mengalir dua fase mengikuti arus
+    float ph1=fract(uTime*0.45), ph2=fract(uTime*0.45+0.5), wgt=abs(1.0-2.0*ph1);
+    vec3 a=texture2D(tNormal,p/6.0-flow*ph1*0.9).xyz*2.0-1.0;
+    vec3 b=texture2D(tNormal,p/6.0-flow*ph2*0.9+0.37).xyz*2.0-1.0;
+    vec3 f=mix(a,b,wgt);
+    n2=mix(n2,f*1.5,fk);
+    streak=smoothstep(0.35,0.75,abs(f.x)+abs(f.y))*fk;
+  }
+  vec3 N=normalize(vec3((n1.x+n2.x)*strength - vWave.x*1.6, 1.6, (n1.y+n2.y)*strength - vWave.z*1.6));
   vec3 V=normalize(cameraPosition-vW);
   float thick=max(sceneZ-vViewZ,0.0);
   // refraksi
@@ -172,7 +210,7 @@ void main(){
   if(linZ(texture2D(tDepth,ruv).x)<vViewZ) ruv=suv;
   thick=max(linZ(texture2D(tDepth,ruv).x)-vViewZ,0.0);
   vec3 refr=texture2D(tScene,ruv).rgb;
-  float depthY = uPaddy>0.5 ? 0.2 : vW.y - (texture2D(tHeight,(p-vec2(${WORLD.minX}.0,${WORLD.minZ}.0))/vec2(${WORLD.maxX - WORLD.minX}.0,${WORLD.maxZ - WORLD.minZ}.0)).r*32.0-16.0);
+  float depthY = uPaddy>0.5 ? 0.2 : vW.y - (hm.r*32.0-16.0);
   float absorb=1.0-exp(-max(depthY,0.0)*0.28-thick*0.025);
   vec3 deep=uDeep*(1.0-uNight*0.85);
   if(uPaddy>0.5){ deep=vec3(0.09,0.075,0.035); absorb=0.45; }
@@ -183,8 +221,12 @@ void main(){
   if(uUseRefl>0.5 && uPaddy<0.5){ vec2 q=vRefl.xy/vRefl.w + N.xz*0.035; refl=texture2D(tRefl,clamp(q,0.001,0.999)).rgb; }
   float F=0.025+0.975*pow(1.0-max(dot(N,V),0.0),5.0);
   vec3 col=mix(refr,refl,clamp(F,0.0,1.0));
+  // subsurface: cahaya menembus puncak ombak saat melawan matahari
+  float sss = pow(max(dot(V, -normalize(vec3(uSun.x,-0.25,uSun.z))),0.0),3.0)*vCrest + vCrest*0.12;
+  col += vec3(0.03,0.32,0.26)*uSunColor*sss*(1.0-uNight*0.9)*1.4;
+  col = mix(col, vec3(0.7,0.8,0.82)*(1.0-uNight*0.8), streak*0.22);
   vec3 H=normalize(uSun+V);
-  col+=uSunColor*pow(max(dot(N,H),0.0),420.0)*(uNight>0.6?0.6:5.0);
+  col+=uSunColor*pow(max(dot(N,H),0.0),420.0)*mix(5.0,0.6,smoothstep(0.5,0.9,uNight));
   if(uPaddy<0.5){
     float foamN=texture2D(tNormal,p/5.0+uTime*0.04).x;
     float band=smoothstep(1.1,0.05,depthY)*(0.5+0.5*sin(depthY*9.0-uTime*2.2));
@@ -197,8 +239,11 @@ void main(){
 }`,
   });
   const group = new THREE.Scene();
-  const sea = new THREE.PlaneGeometry(5200, 5200, 260, 260); sea.rotateX(-Math.PI / 2);
-  const sm = new THREE.Mesh(sea, mk(false)); sm.name = 'water_sea'; group.add(sm);
+  const sea = new THREE.PlaneGeometry(2, 2, 230, 230); sea.rotateX(-Math.PI / 2);
+  const sp = sea.attributes.position; // rapat di dekat kamera, renggang di kejauhan
+  const warp = (u) => Math.sign(u) * (0.06 * Math.abs(u) + 0.94 * Math.abs(u) ** 3) * 2600;
+  for (let i = 0; i < sp.count; i++) sp.setXYZ(i, warp(sp.getX(i)), 0, warp(sp.getZ(i)));
+  const sm = new THREE.Mesh(sea, mk(false)); sm.name = 'water_sea'; sm.frustumCulled = false; group.add(sm);
   if (paddies.length) {
     const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2);
     const pos = [], idx = [];
@@ -212,5 +257,5 @@ void main(){
     pg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); pg.setIndex(idx);
     const pm = new THREE.Mesh(pg, mk(true)); pm.name = 'water_paddy'; group.add(pm);
   }
-  return { scene: group, uniforms: base };
+  return { scene: group, uniforms: base, follow: (p) => sm.position.set(Math.round(p.x / 1.5) * 1.5, 0, Math.round(p.z / 1.5) * 1.5) };
 }

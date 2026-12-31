@@ -6,6 +6,7 @@ import { facade, signTexture } from './textures.js';
 import { CITY_X, CITY_Z, ROADS, nearestRoad, riverDist, coastZ, ZONES, naturalH } from './layout.js';
 import { gridH } from './terrain.js';
 import { hideRange } from './destruct.js';
+import { snowPatch } from './season.js';
 
 export function buildStructures(scene, T, grid, col) {
   const rnd = mulberry32(2026);
@@ -26,6 +27,7 @@ export function buildStructures(scene, T, grid, col) {
     neon: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
   };
   night.windows.push([mats.lit, 2.2]);
+  for (const k of ['wood', 'tile', 'metal', 'concrete', 'paint']) snowPatch(mats[k]);
   for (let s = 0; s < 4; s++) {
     const f = facade(s, 40 + s);
     mats['fac' + s] = std({ map: f.map, emissiveMap: f.emissiveMap, emissive: C('#ffffff'), emissiveIntensity: 0, roughnessMap: f.roughnessMap, roughness: 1, metalness: s === 1 ? 0.45 : 0.1 });
@@ -79,6 +81,57 @@ export function buildStructures(scene, T, grid, col) {
       batch.get('neon', x, z).box(ax, y + 10, az, 0.35, 0.35, 0.35, 0, C('#ff2a1a').multiplyScalar(3));
     }
   };
+  // ---------- Neon (emissive + bloom) ----------
+  const nrnd = mulberry32(88);
+  const neonColors = ['#ff2f86', '#1fe0ff', '#ffc51f', '#63ff6e', '#b25cff'];
+  function neonTexture(text, color, vertical) {
+    const c = document.createElement('canvas'); c.width = vertical ? 128 : 512; c.height = vertical ? 512 : 128;
+    const g = c.getContext('2d');
+    g.fillStyle = '#0a0712'; g.fillRect(0, 0, c.width, c.height);
+    g.strokeStyle = color; g.lineWidth = 7; g.strokeRect(8, 8, c.width - 16, c.height - 16);
+    g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (vertical) {
+      const step = (c.height - 40) / text.length;
+      g.font = `900 ${Math.min(84, step * 0.95)}px sans-serif`;
+      [...text].forEach((ch, i) => g.fillText(ch, 64, 20 + step * (i + 0.5)));
+    } else {
+      let s = 80;
+      do { g.font = `900 ${s}px sans-serif`; s -= 2; } while (g.measureText(text).width > 460 && s > 20);
+      g.fillText(text, 256, 68);
+    }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    return t;
+  }
+  const neonDefs = [['NUSA BANK', 0], ['KOPI 24 JAM', 2], ['TELUK PLAZA', 1], ['BIOSKOP RIA', 4], ['RAMEN SARI', 3], ['HOTEL', 0, true], ['KARAOKE', 4, true], ['BENGKEL', 1, true]];
+  const neon = neonDefs.map(([text, ci, vertical]) => {
+    const t = neonTexture(text, neonColors[ci], vertical);
+    const m = new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: '#ffffff', emissiveIntensity: 0.8, roughness: 0.4 });
+    night.glow.push([m, 5, 0.8]);
+    return { m, vertical, geos: [] };
+  });
+  const tubeMat = new THREE.MeshBasicMaterial({ vertexColors: true }); // pipa neon di tepi atap
+  const tubes = [];
+  function neonTower(x, z, w, d, top, cw, cd) {
+    if (nrnd() < 0.75) {
+      const def = neon[Math.floor(nrnd() * neon.length)];
+      const face = Math.floor(nrnd() * 4), nx = [0, 0, 1, -1][face], nz = [1, -1, 0, 0][face];
+      const span = nx ? d : w;
+      const g = def.vertical ? new THREE.PlaneGeometry(1.9, 6.2) : new THREE.PlaneGeometry(Math.min(span - 2, 11), 2.3);
+      g.rotateY(Math.atan2(nx, nz));
+      const along = def.vertical ? (nrnd() < 0.5 ? -1 : 1) * (span / 2 - 1.6) : 0;
+      g.translate(x + nx * (w / 2 + 0.14) + (nz ? along : 0), def.vertical ? 10.4 : 11.4, z + nz * (d / 2 + 0.14) + (nx ? along : 0));
+      def.geos.push(g);
+    }
+    if (nrnd() < 0.55) {
+      const col_ = C(neonColors[Math.floor(nrnd() * neonColors.length)]);
+      for (const [ox, oz, ww, dd] of [[0, cd / 2 + 0.34, cw + 0.7, 0.12], [0, -cd / 2 - 0.34, cw + 0.7, 0.12], [cw / 2 + 0.34, 0, 0.12, cd + 0.7], [-cw / 2 - 0.34, 0, 0.12, cd + 0.7]]) {
+        const g = new THREE.BoxGeometry(ww, 0.16, dd);
+        g.translate(x + ox, top - 0.2, z + oz);
+        g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: g.attributes.position.count }, () => col_.toArray()).flat(), 3));
+        tubes.push(g);
+      }
+    }
+  }
   function tower(x, z, w, d, core) {
     const style = Math.floor(rnd() * 4), tint = C(pick(['#ffffff', '#e8eef5', '#f3e9dc', '#dfe8e2']));
     let y = 6;
@@ -97,6 +150,7 @@ export function buildStructures(scene, T, grid, col) {
       if (t < tiers - 1) { cw -= R(2, 4); cd -= R(2, 4); }
     }
     roofKit(x, y, z, cw, cd);
+    neonTower(x, z, w, d, y, cw, cd);
     col.box(x, z, w / 2, d / 2);
   }
 
@@ -440,7 +494,15 @@ export function buildStructures(scene, T, grid, col) {
     const m = new THREE.Mesh(mergeGeometries(list), signMats[i]); m.name = 'sign'; scene.add(m);
   });
 
-  return { night, arms, boats, lamps, cityTrees, smallTrees, occupied, fishingDecks, materials: mats };
+  for (const n of neon) {
+    if (!n.geos.length) continue;
+    const m = new THREE.Mesh(mergeGeometries(n.geos), n.m); m.name = 'neon_sign'; scene.add(m);
+  }
+  if (tubes.length) { const m = new THREE.Mesh(mergeGeometries(tubes), tubeMat); m.name = 'neon_tube'; scene.add(m); }
+  night.neon = { signs: neon.map((n) => n.m), tube: tubeMat };
+
+  const detailMeshes = meshes.filter((m) => ['lit', 'paint', 'metal', 'neon'].includes(m.name));
+  return { night, arms, boats, lamps, cityTrees, smallTrees, occupied, fishingDecks, materials: mats, detailMeshes };
 }
 
 export { naturalH };

@@ -4,6 +4,7 @@ import { GeoBuilder, C, mulberry32 } from './util.js';
 import { uniforms, gridH } from './terrain.js';
 import { LAKE } from './layout.js';
 import { loopingParticles } from './particles.js';
+import { chunked } from './lod.js';
 
 export function buildProps(scene, grid, col, built) {
   const rnd = mulberry32(99);
@@ -24,19 +25,26 @@ void main(){ vec4 w=instanceMatrix*vec4(position,1.0); vec4 mv=modelViewMatrix*w
 void main(){ float rim=pow(abs(dot(normalize(vN),normalize(vV))),2.0); float d=length(vV);
   gl_FragColor=vec4(1.0,0.76,0.45, uOpacity*rim*(0.15+0.85*vH*vH)*smoothstep(3.0,14.0,d)*(1.0-smoothstep(250.0,520.0,d))); }`,
   });
-  const n = built.lamps.length;
-  const poles = new THREE.InstancedMesh(pg.geometry(), new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.6, roughness: 0.4 }), n);
-  const heads = new THREE.InstancedMesh(headGeo, headMat, n), cones = new THREE.InstancedMesh(coneGeo, coneMat, n);
-  const lampPos = [];
-  built.lamps.forEach(([x, y, z, rot], i) => {
-    o.position.set(x, y - 0.1, z); o.rotation.set(0, rot, 0); o.scale.setScalar(1); o.updateMatrix();
-    poles.setMatrixAt(i, o.matrix); heads.setMatrixAt(i, o.matrix); cones.setMatrixAt(i, o.matrix);
-    lampPos.push(new THREE.Vector3(x + Math.cos(rot) * 1.7, y + 6.9, z - Math.sin(rot) * 1.7));
-    col.circle(x, z, 0.22, y + 7);
-  });
-  poles.castShadow = true; poles.name = 'lamp_poles'; heads.name = 'lamp_heads'; cones.name = 'lamp_cones';
-  cones.visible = false; cones.frustumCulled = false;
-  scene.add(poles, heads, cones);
+  const poleMat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.6, roughness: 0.4 });
+  const poleGeo = pg.geometry();
+  const lampPos = [], lampGroups = [], coneMeshes = [];
+  for (const cell of chunked(built.lamps, ([x, , z]) => [x, z])) {
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, cell.length);
+    const heads = new THREE.InstancedMesh(headGeo, headMat, cell.length), cones = new THREE.InstancedMesh(coneGeo, coneMat, cell.length);
+    cell.forEach(([[x, y, z, rot]], i) => {
+      o.position.set(x, y - 0.1, z); o.rotation.set(0, rot, 0); o.scale.setScalar(1); o.updateMatrix();
+      poles.setMatrixAt(i, o.matrix); heads.setMatrixAt(i, o.matrix); cones.setMatrixAt(i, o.matrix);
+      lampPos.push(new THREE.Vector3(x + Math.cos(rot) * 1.7, y + 6.9, z - Math.sin(rot) * 1.7));
+      col.circle(x, z, 0.22, y + 7);
+    });
+    for (const m of [poles, heads, cones]) m.computeBoundingSphere();
+    poles.castShadow = true; poles.name = 'lamp_poles'; heads.name = 'lamp_heads'; cones.name = 'lamp_cones';
+    cones.visible = false;
+    const group = new THREE.Group(); group.add(poles, heads, cones);
+    scene.add(group);
+    lampGroups.push({ group, sphere: poles.boundingSphere });
+    coneMeshes.push(cones);
+  }
   const lights = Array.from({ length: 4 }, () => { const l = new THREE.PointLight('#ffc27a', 0, 34, 1.6); scene.add(l); return l; });
 
   // ---------- Perahu nelayan ----------
@@ -113,15 +121,31 @@ void main(){ float rim=pow(abs(dot(normalize(vN),normalize(vV))),2.0); float d=l
   p=mod(base-uFocus+vec3(40.0,0.0,40.0), vec3(80.0,4.0,80.0))+uFocus-vec3(40.0,-0.3,40.0); a=pow(0.5+0.5*sin(uTime*2.5+seed.w*40.0),3.0);`,
   });
 
-  let lampTimer = 0, night = 0;
+  const snow = loopingParticles(scene, {
+    count: 3400, color: '#f4f8ff', size: 0.085, extra: { uFocus: focus },
+    vertex: `vec3 base=seed.xyz*vec3(64.0,22.0,64.0); base.y-=uTime*(1.1+seed.w); base.x+=uTime*0.7+sin(uTime*1.1+seed.w*30.0)*0.8; base.z+=cos(uTime*0.9+seed.x*40.0)*0.8;
+  p=mod(base-uFocus+vec3(32.0,0.0,32.0), vec3(64.0,22.0,64.0))+uFocus-vec3(32.0,2.0,32.0); a=0.9;`,
+  });
+  snow.visible = false;
+
+  let lampTimer = 0, night = 0, season = null;
+  const fliesOn = () => night > 0.8 && !season?.snow;
   return {
+    lampGroups,
+    lamps: lights,
+    setSeason(sn) {
+      season = sn;
+      leaves.material.uniforms.uColor.value.set(sn.fall);
+      leaves.material.uniforms.uAlpha.value = sn.fallAlpha;
+      snow.visible = !!sn.snow;
+      flies.visible = fliesOn();
+    },
     setNight(v) {
       night = v;
       headMat.emissiveIntensity = v * 5;
       coneMat.uniforms.uOpacity.value = v > 0.8 ? 0.09 : v * 0.05;
-      cones.visible = v > 0.2;
-      flies.visible = v > 0.8; leaves.visible = v < 0.8;
-      lampTimer = 0;
+      for (const c of coneMeshes) c.visible = v > 0.2;
+      flies.visible = fliesOn(); leaves.visible = v < 0.8;
     },
     update(t, dt, playerPos) {
       focus.value.copy(playerPos);
