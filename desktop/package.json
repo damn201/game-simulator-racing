@@ -1,8 +1,8 @@
 {
   "name": "teluk-nusa-racing-desktop",
-  "productName": "Teluk Nusa Racing",
-  "version": "1.2.0",
-  "description": "Teluk Nusa Racing untuk Windows",
+  "productName": "Jakarta Nusa Racing",
+  "version": "1.3.0",
+  "description": "Jakarta Nusa Racing untuk Windows",
   "author": "game-simulator-racing",
   "main": "main.cjs",
   "private": true,
@@ -12,7 +12,7 @@
   },
   "build": {
     "appId": "id.teluknusa.racing",
-    "productName": "Teluk Nusa Racing",
+    "productName": "Jakarta Nusa Racing",
     "directories": { "output": "out" },
     "files": ["main.cjs", "game.html", "package.json"],
     "electronLanguages": ["en-US", "id"],

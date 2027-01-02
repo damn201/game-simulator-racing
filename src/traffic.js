@@ -160,6 +160,7 @@ export class Traffic {
       const list = this.buckets.get(Math.floor((px + Math.cos(a) * r) / 150) + ':' + Math.floor((pz + Math.sin(a) * r) / 150));
       if (!list) continue;
       const i = list[Math.floor(this.rnd() * list.length)], n = this.graph.nodes[i];
+      if (this.graph.roads[n.road].def.noTraffic) continue;
       const d = Math.hypot(n.x - px, n.z - pz);
       if (d >= rmin && d <= rmax) return i;
     }

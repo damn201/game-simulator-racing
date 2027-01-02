@@ -1,15 +1,14 @@
 // Erosi heightmap: tetesan air (hidrolik) lalu longsoran (termal). Jalan, sungai, dan zona dikunci.
-import { WORLD, nearestRoad, riverDist, coastZ, westX, ZONES } from './layout.js';
+import { WORLD, nearestRoad, riverDist, seaDist } from './layout.js';
 import { mulberry32, smooth, clamp } from './util.js';
 
 function erosionMask(grid) {
   const { nx, nz, step } = grid, mask = new Float32Array(nx * nz);
-  const zones = [ZONES.city, ZONES.village, ZONES.paddy];
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const x = WORLD.minX + i * step, z = WORLD.minZ + j * step;
-    let m = smooth(70, 130, Math.min(coastZ(x) - z, x - westX(z)));
+    let m = smooth(1980, 2120, z); // hanya perbukitan selatan
     if (!m) continue;
-    for (const r of zones) m *= smooth(10, 60, Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1)));
+    m *= smooth(30, 80, seaDist(x, z));
     m *= smooth(30, 55, riverDist(x, z));
     const r = nearestRoad(x, z);
     if (r) m *= smooth(9, 24, r.dist);
@@ -18,7 +17,7 @@ function erosionMask(grid) {
   return mask;
 }
 
-export function erode(grid, { drops = 90000, seed = 4242 } = {}) {
+export function erode(grid, { drops = 42000, seed = 4242 } = {}) {
   const { nx, nz, step, h } = grid;
   const before = h.slice(), mask = erosionMask(grid), rnd = mulberry32(seed);
   const spawn = [];

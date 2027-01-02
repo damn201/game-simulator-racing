@@ -2,7 +2,7 @@
 // dan air dengan refleksi planar, refraksi, serta busa pantai.
 import * as THREE from 'three';
 import { uniforms } from './terrain.js';
-import { WORLD, RIVER, riverDist, segDist } from './layout.js';
+import { WORLD, riverFlow, seaDist } from './layout.js';
 
 const NOISE_GLSL = `
 float hash13(vec3 p){ p=fract(p*0.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
@@ -80,7 +80,9 @@ void main(){
     float fade=exp(-t0*0.00011);
     col=mix(col, col*T+L, fade);
   }
-  col=mix(col, uFog, smoothstep(0.075,-0.01,d.y));
+  // mendung: warna langit dipudarkan, cakrawala larut ke kabut
+  col=mix(col, dot(col,vec3(0.3,0.6,0.1))*vec3(0.78,0.88,1.0)*0.6, 0.8);
+  col=mix(col, uFog, smoothstep(0.28,-0.01,d.y));
   gl_FragColor=vec4(col,1.0);
 }`,
   });
@@ -133,17 +135,9 @@ export function makeWater(grid, paddies) {
     const v = THREE.MathUtils.clamp((grid.h[i] + 16) / 32, 0, 1) * 255;
     // G,B = arah arus sungai (hulu -> hilir) untuk animasi normal
     const x = WORLD.minX + (i % grid.nx) * grid.step, z = WORLD.minZ + Math.floor(i / grid.nx) * grid.step;
-    let fx = 0, fz = 0;
-    const rd = riverDist(x, z);
-    if (rd < 40) {
-      let best = 1e9;
-      for (let s = 0; s < RIVER.length - 1; s++) {
-        const [d] = segDist(x, z, RIVER[s][0], RIVER[s][1], RIVER[s + 1][0], RIVER[s + 1][1]);
-        if (d < best) { best = d; const l = Math.hypot(RIVER[s + 1][0] - RIVER[s][0], RIVER[s + 1][1] - RIVER[s][1]); fx = (RIVER[s + 1][0] - RIVER[s][0]) / l; fz = (RIVER[s + 1][1] - RIVER[s][1]) / l; }
-      }
-      const k = THREE.MathUtils.clamp((40 - rd) / 14, 0, 1) * THREE.MathUtils.clamp((600 - z) / 60, 0, 1);
-      fx *= k; fz *= k;
-    }
+    let [rd, fx, fz] = riverFlow(x, z);
+    const k = rd < 30 ? THREE.MathUtils.clamp((30 - rd) / 12, 0, 1) * THREE.MathUtils.clamp(seaDist(x, z) / 40, 0, 1) : 0;
+    fx *= k; fz *= k;
     data[i * 4] = v; data[i * 4 + 1] = 128 + fx * 127; data[i * 4 + 2] = 128 + fz * 127; data[i * 4 + 3] = 255;
   }
   const hmap = new THREE.DataTexture(data, grid.nx, grid.nz);

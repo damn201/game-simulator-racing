@@ -43,7 +43,17 @@ export function sampleSky(hour, out = {}) {
   } else out.sun.set(-0.3, 0.6, -0.5).normalize();
   // redupkan cahaya saat berganti matahari <-> bulan agar bayangan tidak melompat
   out.int *= THREE.MathUtils.clamp(Math.min(Math.abs(hour - 5.4), Math.abs(hour - 19.1)) / 0.5, 0.15, 1);
+  overcast(out);
   return out;
+}
+
+// Gaya gotik: matahari pucat, cahaya menyebar, kabut abu-kebiruan yang tebal.
+function overcast(out) {
+  out.color.lerp(ca.set('#aab6c4'), 0.65); out.int *= 0.5;
+  out.sky.lerp(ca.set('#8d99a8'), 0.7); out.ground.lerp(ca.set('#3a3a38'), 0.6); out.hemi *= 1.25;
+  const l = (out.fog.r * 0.3 + out.fog.g * 0.6 + out.fog.b * 0.1) * 0.62;
+  out.fog.setRGB(l * 0.86, l * 0.96, l * 1.1);
+  out.density *= 2.4; out.vfog = Math.max(out.vfog * 2.2, 0.0055); out.rays *= 0.35; out.cover = 0.75;
 }
 
 export function presetName(hour) {

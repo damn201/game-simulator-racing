@@ -10,7 +10,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   const win = new BrowserWindow({
     width: 1280, height: 720, minWidth: 800, minHeight: 500, show: false,
-    backgroundColor: '#05070d', title: 'Teluk Nusa Racing', autoHideMenuBar: true,
+    backgroundColor: '#05070d', title: 'Jakarta Nusa Racing', autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
   win.once('ready-to-show', () => { win.maximize(); win.show(); });

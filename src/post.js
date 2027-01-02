@@ -147,10 +147,14 @@ void main(){
   col*=uExposure;
   if(uUnder>0.0) col=mix(col,vec3(0.02,0.16,0.2),uUnder);
   col=aces(col);
-  float l=dot(col,vec3(0.299,0.587,0.114)); col=mix(vec3(l),col,1.08);
-  col*=1.0-0.32*pow(distance(vUv,vec2(0.5))*1.35,2.6);
+  // grading gotik: warna pudar dan bayangan kebiruan, warna hangat (api, lampu) tetap hidup
+  float l=dot(col,vec3(0.299,0.587,0.114));
+  col=mix(vec3(l),col,mix(0.55,1.08,smoothstep(0.1,0.42,col.r-col.b)));
+  col*=mix(vec3(0.86,0.98,1.13), vec3(1.04,1.0,0.94), smoothstep(0.06,0.6,l));
+  col=mix(col, col*col*(3.0-2.0*col), 0.28);
+  col*=1.0-0.46*pow(distance(vUv,vec2(0.5))*1.35,2.6);
   col=pow(col,vec3(1.0/2.2));
-  col+=(fract(sin(dot(gl_FragCoord.xy+uTime,vec2(12.9898,78.233)))*43758.5453)-0.5)/160.0;
+  col+=(fract(sin(dot(gl_FragCoord.xy+uTime,vec2(12.9898,78.233)))*43758.5453)-0.5)/55.0;
   gl_FragColor=vec4(col,1.0);
 }`, {
       tColor: { value: null }, tDepth: { value: null }, tAO: { value: null }, tFog: { value: null }, uFogOn: { value: 0 }, tB0: { value: null }, tB1: { value: null }, tB2: { value: null }, tB3: { value: null }, tB4: { value: null },

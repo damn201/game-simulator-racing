@@ -136,6 +136,20 @@ export function makeTextures() {
     const b = 148 + a * 50 + g * 20;
     return [b, b - 2, b - 6, a * 0.4 + g * 0.3, 0.88];
   });
+  // batu blok lapuk: nat gelap, retak, dan noda
+  T.stone = pbr(256, 5, (u, v) => {
+    const row = Math.floor(v * 6), uu = u * 3 + (row % 2) * 0.5, col = Math.floor(uu) % 3;
+    const fx = uu - Math.floor(uu), fy = v * 6 - row;
+    const edge = Math.min(fx * 2, (1 - fx) * 2, fy, 1 - fy) + (nz(u, v, 9, 3) - 0.5) * 0.14;
+    const mortar = edge < 0.07;
+    const tone = vnoise(col * 7.31 + 0.5, row * 3.17 + 0.5);
+    const a = nz(u, v, 3), g = vnoise(u * 128, v * 128, 128);
+    const crack = Math.abs(nz(u + 0.21, v + 0.63, 4, 4) - 0.5) < 0.012 ? 1 : 0;
+    let b = mortar ? 88 + g * 24 : 132 + tone * 56 + (a - 0.5) * 90 + g * 22;
+    if (crack) b *= 0.6;
+    const h = mortar ? 0.05 : 0.45 + Math.min(edge, 0.25) * 1.4 + a * 0.35 + g * 0.12 - crack * 0.3;
+    return [b, b - 4, b - 11, h, 0.9];
+  });
   return T;
 }
 

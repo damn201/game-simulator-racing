@@ -1,6 +1,6 @@
-// Medan berlapis (rumput/tanah/pasir/batu), kaustik bawah air, jalan, jembatan.
+// Medan berlapis (rumput/tanah/pasir/batu/paving), kaustik bawah air, jalan, jembatan.
 import * as THREE from 'three';
-import { WORLD, terrainH, nearestRoad, coastZ, westX, riverDist, ZONES, ROADS, ROAD_TYPES } from './layout.js';
+import { WORLD, LAND, terrainH, nearestRoad, riverDist, seaDist, landUse, isBridge, designH, ROADS, ROAD_TYPES } from './layout.js';
 import { smooth, fbm, ridged, clamp, C } from './util.js';
 import { chunked } from './lod.js';
 
@@ -35,14 +35,15 @@ export function terrainMaterial(T) {
     s.uniforms.tRock = { value: T.rock.map };
     s.uniforms.tRockN = { value: T.rock.normalMap };
     s.uniforms.uTime = uniforms.uTime;
+    s.uniforms.tPave = { value: T.concrete.map };
     Object.assign(s.uniforms, { uSnow: uniforms.uSnow, uAutumn: uniforms.uAutumn, uDry: uniforms.uDry });
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 splat; varying vec3 vSplat; varying vec3 vW; varying vec3 vWN;')
+      .replace('#include <common>', '#include <common>\nattribute vec4 splat; varying vec4 vSplat; varying vec3 vW; varying vec3 vWN;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSplat=splat; vW=(modelMatrix*vec4(position,1.0)).xyz; vWN=normal;');
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform sampler2D tDirt,tSand,tRock,tRockN; uniform float uTime, uSnow, uAutumn, uDry;
-varying vec3 vSplat; varying vec3 vW; varying vec3 vWN;
+uniform sampler2D tDirt,tSand,tRock,tRockN,tPave; uniform float uTime, uSnow, uAutumn, uDry;
+varying vec4 vSplat; varying vec3 vW; varying vec3 vWN;
 vec3 triRock(vec3 p, vec3 n){ vec3 w=pow(abs(n),vec3(4.0)); w/=w.x+w.y+w.z;
   return texture2D(tRock,p.zy/14.0).rgb*w.x + texture2D(tRock,p.xz/14.0).rgb*w.y + texture2D(tRock,p.xy/14.0).rgb*w.z; }
 float caus(vec2 p, float t){ vec2 i=p; float c=1.0;
@@ -63,6 +64,15 @@ float rock = clamp(vSplat.z + (hg-0.2)*0.8*step(0.02,vSplat.z),0.0,1.0);
 vec3 col = mix(cG, cD, clamp(vSplat.x,0.0,1.0));
 col = mix(col, cS, clamp(vSplat.y,0.0,1.0));
 col = mix(col, cR, smoothstep(0.2,0.75,rock));
+if(vSplat.w > 0.001){ // pelataran paving basah dengan noda dan lumut
+  vec3 pv = texture2D(tPave, vW.xz/5.0).rgb;
+  float grime = texture2D(tRock, vW.xz/23.0).g, moss = smoothstep(0.52, 0.72, texture2D(tRock, vW.xz/61.0).r);
+  pv *= 0.34 + grime*0.45;
+  pv = mix(pv, pv*vec3(0.7,0.82,0.55), moss*0.6);
+  vec2 slab = abs(fract(vW.xz/2.4)-0.5);
+  pv *= 1.0 - 0.25*step(0.478, max(slab.x, slab.y))*(1.0-smoothstep(40.0,90.0,length(vViewPosition)));
+  col = mix(col, pv, clamp(vSplat.w,0.0,1.0));
+}
 if(vW.y < 0.6) col *= mix(vec3(1.0), vec3(0.55,0.62,0.6), clamp((0.6-vW.y)*0.8,0.0,1.0));
 if(uSnow > 0.001){
   float flatness = smoothstep(0.5, 0.82, normalize(vWN).y);
@@ -71,6 +81,7 @@ if(uSnow > 0.001){
   col = mix(col, vec3(0.62,0.68,0.78) * (0.92 + texture2D(tSand, vW.xz/9.0).r*0.25), snow);
 }
 diffuseColor.rgb *= col;`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.28, vSplat.w*(1.0-uSnow));')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 if(vW.y < -0.15){ vec2 cp = mod(vW.xz*0.9, 6.2831853) - 250.0;
   float k = caus(cp, uTime*0.55) * smoothstep(-9.0,-0.3,vW.y);
@@ -83,40 +94,40 @@ export function buildTerrain(scene, T, grid) {
   const mat = terrainMaterial(T);
   const { nx, nz, step, h } = grid;
   const H = (i, j) => h[clamp(j, 0, nz - 1) * nx + clamp(i, 0, nx - 1)];
-  const H0 = (a, i, j) => a[clamp(j, 0, nz - 1) * nx + clamp(i, 0, nx - 1)];
-  const TILE = 48;
+  const TILE = 60;
   const meshes = [];
 
-  // atribut permukaan per titik grid, dihitung sekali dan dipakai semua tingkat LOD
-  const cache = new Map();
+  // atribut permukaan di satu titik grid
   function vertex(gi, gj) {
-    const key = gj * nx + gi;
-    let v = cache.get(key);
-    if (v) return v;
     const x = WORLD.minX + gi * step, z = WORLD.minZ + gj * step, y = H(gi, gj);
     const dx = (H(gi + 1, gj) - H(gi - 1, gj)) / (2 * step), dz = (H(gi, gj + 1) - H(gi, gj - 1)) / (2 * step);
     const l = Math.hypot(dx, 1, dz);
     const slope = Math.hypot(dx, dz);
-    let rock = smooth(0.55, 1.05, slope);
-    const coast = Math.min(coastZ(x) - z, x - westX(z));
-    let sand = Math.max(smooth(75, 35, coast + (fbm(x / 30, z / 30) - 0.5) * 30), y < 0.3 ? 1 : 0);
-    if (riverDist(x, z) < 34 && y < 1.6) sand = Math.max(sand, 0.8);
+    const land = landUse(x, z), sea = seaDist(x, z), rd = riverDist(x, z);
+    let rock = smooth(0.55, 1.05, slope), sand = y < -0.4 ? 1 : 0, pave = 0, tint = 1;
     let dirt = smooth(0.56, 0.75, fbm(x / 55, z / 55)) * 0.8;
+    const built = land === LAND.URBAN || land === LAND.INDUSTRY || land === LAND.HIGHRISE || land === LAND.OLDTOWN;
     const r = nearestRoad(x, z);
-    if (r && r.dist < 6) dirt = Math.max(dirt, smooth(6, 1, r.dist) * (r.road.type === 'highway' ? 0.5 : 0.85));
-    const P = ZONES.paddy;
-    if (x > P.x0 && x < P.x1 && z > P.z0 && z < P.z1) { dirt = 0.75; rock = 0; }
-    const c = ZONES.city;
-    let tint = 1;
-    if (x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) { dirt = 0.35; tint = 0.95; }
+    if (built) {
+      // kota: paving, diselingi halaman tanah dan rumput
+      const yard = fbm(x / 47 + 11, z / 47);
+      pave = land === LAND.URBAN ? 1 - smooth(0.55, 0.66, yard) : 1;
+      dirt = land === LAND.URBAN ? smooth(0.5, 0.62, yard) * 0.6 : 0.2;
+      tint = land === LAND.HIGHRISE ? 1.05 : land === LAND.OLDTOWN ? 0.82 : 0.9;
+    }
+    if (r && r.dist < 6) {
+      if (built) pave = Math.max(pave, smooth(6, 2, r.dist));
+      else dirt = Math.max(dirt, smooth(6, 1, r.dist) * (r.road.type === 'highway' ? 0.5 : 0.85));
+    }
+    if (land === LAND.PADDY || land === LAND.TAMBAK) { dirt = 0.85; rock = 0; pave = 0; }
+    if (rd < 22) { pave = Math.max(pave, smooth(22, 16, rd) * (built ? 1 : 0.4)); rock = built ? 0 : rock; if (y < 0.4) { sand = 0.3; dirt = 0.9; pave = 0; } }
+    if (sea < 16 && land !== LAND.WATER) { if (built) pave = 1; else sand = Math.max(sand, smooth(16, 3, sea)); }
     if (y > 88) rock = Math.max(rock, smooth(88, 112, y));
-    const e = grid.ero ? H0(grid.ero, gi, gj) : 0;
+    const e = grid.ero ? grid.ero[clamp(gj, 0, nz - 1) * nx + clamp(gi, 0, nx - 1)] : 0;
     if (e < -0.5) { dirt = Math.max(dirt, smooth(0.5, 3, -e) * 0.75); rock = Math.max(rock, smooth(2.5, 7, -e) * 0.7); } // alur gerusan
     else if (e > 0.4) { dirt = Math.max(dirt, smooth(0.4, 2.5, e) * 0.6); sand = Math.max(sand, smooth(1.2, 4, e) * 0.45); } // endapan
     const t = tint * (0.9 + fbm(x / 210, z / 210) * 0.22);
-    v = { x, y, z, n: [-dx / l, 1 / l, -dz / l], splat: [dirt, sand, rock], t, road: r ? r.dist : 1e9 };
-    cache.set(key, v);
-    return v;
+    return { x, y, z, n: [-dx / l, 1 / l, -dz / l], splat: [dirt, sand, rock, pave], t, road: r ? r.dist : 1e9 };
   }
 
   // Satu geometri petak dengan jarak antarsampel "stride". Skirt menutup celah antar-LOD.
@@ -124,16 +135,18 @@ export function buildTerrain(scene, T, grid) {
     const axis = (len) => { const a = []; for (let i = 0; i < len; i += stride) a.push(i); a.push(len); return a; };
     const xs = axis(w), zs = axis(d);
     const pos = [], nor = [], uv = [], col = [], spl = [];
-    const push = (v, y) => { pos.push(v.x, y, v.z); nor.push(...v.n); uv.push(v.x / 7, v.z / 7); col.push(v.t, v.t, v.t); spl.push(...v.splat); };
     const heightFor = (gi, gj, v) => {
       // pada LOD kasar, tanah dekat jalan diturunkan agar tidak menembus jalan
-      if (stride === 1 || v.road > stride * 4 + 2) return v.y;
+      if (stride === 1 || v.road > stride * step * 1.2) return v.y;
       let m = v.y;
       for (let b = -stride; b <= stride; b++) for (let a = -stride; a <= stride; a++) m = Math.min(m, H(gi + a, gj + b));
-      return m - 0.15;
+      return Math.max(m, v.y - 1.2) - 0.15;
     };
-    for (const j of zs) for (const i of xs) { const v = vertex(ti + i, tj + j); push(v, heightFor(ti + i, tj + j, v)); }
-    return finish(pos, nor, uv, col, spl, xs.length, zs.length, 3 + stride * 2.5);
+    for (const j of zs) for (const i of xs) {
+      const v = vertex(ti + i, tj + j);
+      pos.push(v.x, heightFor(ti + i, tj + j, v), v.z); nor.push(...v.n); uv.push(v.x / 7, v.z / 7); col.push(v.t, v.t, v.t); spl.push(...v.splat);
+    }
+    return finish(pos, nor, uv, col, spl, xs.length, zs.length, 3 + stride * 1.5);
   }
 
   function finish(pos, nor, uv, col, spl, W, D, drop) {
@@ -149,7 +162,7 @@ export function buildTerrain(scene, T, grid) {
       for (const k of edge) {
         pos.push(pos[k * 3], pos[k * 3 + 1] - drop, pos[k * 3 + 2]);
         nor.push(nor[k * 3], nor[k * 3 + 1], nor[k * 3 + 2]); uv.push(uv[k * 2], uv[k * 2 + 1]);
-        col.push(col[k * 3], col[k * 3 + 1], col[k * 3 + 2]); spl.push(spl[k * 3], spl[k * 3 + 1], spl[k * 3 + 2]);
+        col.push(col[k * 3], col[k * 3 + 1], col[k * 3 + 2]); spl.push(spl[k * 4], spl[k * 4 + 1], spl[k * 4 + 2], spl[k * 4 + 3]);
       }
       for (let i = 0; i < edge.length - 1; i++) {
         const a = edge[i], b = edge[i + 1], c = base + i, e = c + 1;
@@ -161,52 +174,22 @@ export function buildTerrain(scene, T, grid) {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.setAttribute('splat', new THREE.Float32BufferAttribute(spl, 3));
+    g.setAttribute('splat', new THREE.Float32BufferAttribute(spl, 4));
     g.setIndex(idx);
     g.computeBoundingSphere();
     return g;
   }
 
-  // Tingkat terdekat: jarak sampel 2 m dengan displacement batu (jauh dari jalan, jadi fisika tidak terganggu).
-  function detailGeometry(ti, tj, w, d) {
-    const W = w * 2 + 1, D = d * 2 + 1;
-    const lerp4 = (a, b, c, e, u, v) => (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + e * u) * v;
-    const sample = (a, b) => { // indeks pada kisi 2 m
-      const gx = ti + a / 2, gz = tj + b / 2;
-      const i = clamp(Math.floor(gx), 0, nx - 2), j = clamp(Math.floor(gz), 0, nz - 2), u = gx - i, v = gz - j;
-      const q = [vertex(i, j), vertex(i + 1, j), vertex(i, j + 1), vertex(i + 1, j + 1)];
-      const f = (get) => lerp4(get(q[0]), get(q[1]), get(q[2]), get(q[3]), u, v);
-      const x = WORLD.minX + gx * step, z = WORLD.minZ + gz * step;
-      let y = gridH(grid, x, z);
-      const rock = f((p) => p.splat[2]), road = f((p) => Math.min(p.road, 40));
-      const k = rock * smooth(4, 10, road) * smooth(0.5, 3, y);
-      if (k > 0.001) y += k * ((ridged(x / 9, z / 9) - 0.45) * 1.9 + (fbm(x / 2.6, z / 2.6) - 0.5) * 0.7);
-      return { x, y, z, splat: [0, 1, 2].map((n) => f((p) => p.splat[n])), t: f((p) => p.t) };
-    };
-    const g = [];
-    for (let b = -1; b <= D; b++) for (let a = -1; a <= W; a++) g.push(sample(a, b));
-    const at = (a, b) => g[(b + 1) * (W + 2) + a + 1];
-    const pos = [], nor = [], uv = [], col = [], spl = [];
-    for (let b = 0; b < D; b++) for (let a = 0; a < W; a++) {
-      const v = at(a, b);
-      const dx = (at(a + 1, b).y - at(a - 1, b).y) / step, dz = (at(a, b + 1).y - at(a, b - 1).y) / step, l = Math.hypot(dx, 1, dz);
-      pos.push(v.x, v.y, v.z); nor.push(-dx / l, 1 / l, -dz / l); uv.push(v.x / 7, v.z / 7); col.push(v.t, v.t, v.t); spl.push(...v.splat);
-    }
-    return finish(pos, nor, uv, col, spl, W, D, 5);
-  }
-
   for (let tj = 0; tj < nz - 1; tj += TILE) for (let ti = 0; ti < nx - 1; ti += TILE) {
     const w = Math.min(TILE, nx - 1 - ti), d = Math.min(TILE, nz - 1 - tj);
-    const lods = [1, 2, 4].map((s) => tileGeometry(ti, tj, w, d, s));
-    const m = new THREE.Mesh(lods[0], mat);
-    m.userData.lods = lods;
-    // hanya petak berbatu yang perlu displacement; dibuat saat pertama kali didekati
-    let rocky = 0;
-    for (let j = 0; j <= d; j += 2) for (let i = 0; i <= w; i += 2) rocky = Math.max(rocky, vertex(ti + i, tj + j).splat[2]);
-    let detail = rocky > 0.25 ? null : lods[0];
-    m.userData.detail = () => (detail ??= detailGeometry(ti, tj, w, d));
+    const cache = [null, null, tileGeometry(ti, tj, w, d, 6)];
+    const m = new THREE.Mesh(cache[2], mat);
+    // tingkat detail dibuat saat pertama kali didekati kamera
+    m.userData.level = (level) => (cache[level] ??= tileGeometry(ti, tj, w, d, [1, 2, 6][level]));
+    let top = 0;
+    for (let j = 0; j <= d; j += 6) for (let i = 0; i <= w; i += 6) top = Math.max(top, H(ti + i, tj + j) - designH(0, 0));
     m.receiveShadow = true;
-    m.castShadow = true;
+    m.castShadow = top > 8; // hanya bukit yang perlu melempar bayangan
     m.name = 'terrain';
     scene.add(m);
     meshes.push(m);
@@ -214,15 +197,38 @@ export function buildTerrain(scene, T, grid) {
   return meshes;
 }
 
+// Aspal basah dengan genangan: lebih gelap, licin, dan memantulkan langit.
+// shortcut: pantulan hanya dari peta lingkungan; tambah screen-space reflection bila gedung dan api harus terpantul.
+function wet(mat) {
+  mat.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWet;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWet=(modelMatrix*vec4(transformed,1.0)).xz;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec2 vWet;
+float wn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  #define WH(q) fract(sin(dot(q,vec2(127.1,311.7)))*43758.5453)
+  return mix(mix(WH(i),WH(i+vec2(1,0)),f.x), mix(WH(i+vec2(0,1)),WH(i+vec2(1,1)),f.x), f.y); }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+float puddle_ = smoothstep(0.52, 0.66, wn(vWet/6.5)*0.65 + wn(vWet/1.7)*0.35);
+roughnessFactor = mix(roughnessFactor*0.55, 0.05, puddle_);
+diffuseColor.rgb *= mix(0.7, 0.4, puddle_);`)
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, puddle_));');
+  };
+  mat.customProgramCacheKey = () => 'wet';
+  return mat;
+}
+
 export function buildRoads(scene, T) {
   const tex = { highway: T.highway, asphalt: T.asphalt, village: T.village, dirt: T.dirtroad };
   const offs = { highway: -4, asphalt: -3, village: -2, dirt: -1 };
   const mats = {};
   for (const k in tex) {
-    mats[k] = new THREE.MeshStandardMaterial({
-      map: tex[k].map, normalMap: tex[k].normalMap, roughnessMap: tex[k].roughnessMap, roughness: 1.18, envMapIntensity: 0.6, normalScale: new THREE.Vector2(0.6, 0.6),
+    mats[k] = wet(new THREE.MeshStandardMaterial({
+      map: tex[k].map, normalMap: tex[k].normalMap, roughnessMap: tex[k].roughnessMap, roughness: 1, envMapIntensity: 1.15, normalScale: new THREE.Vector2(0.6, 0.6),
       polygonOffset: true, polygonOffsetFactor: offs[k], polygonOffsetUnits: offs[k] * 2,
-    });
+    }));
   }
   const deckMat = new THREE.MeshStandardMaterial({ map: T.concrete.map, normalMap: T.concrete.normalMap, roughness: 0.85 });
   const railMat = new THREE.MeshStandardMaterial({ color: C('#b9bec4'), metalness: 0.8, roughness: 0.35 });
@@ -248,7 +254,7 @@ export function buildRoads(scene, T) {
         const q = (i - 1) * 5 + k, r = i * 5 + k;
         idx.push(q, q + 1, r, r, q + 1, r + 1);
       }
-      const bridge = riverDist(p.x, p.z) < 34;
+      const bridge = isBridge(p.x, p.z);
       const hw = w / 2 + 0.7;
       const n0 = dpos.length / 3;
       for (const [o, y] of [[-hw, 0.05], [-hw, -1.3], [hw, -1.3], [hw, 0.05]]) {
@@ -312,7 +318,9 @@ export function surfaceAt(grid, x, z) {
     return { y: r.y, grip: t.grip, type: r.road.type, label: t.label, road: true };
   }
   const y = gridH(grid, x, z);
-  const coast = Math.min(coastZ(x) - z, x - westX(z));
-  const sand = coast < 55;
-  return { y, grip: sand ? 0.6 : 0.66, type: sand ? 'sand' : 'grass', label: sand ? 'Pasir Pantai' : 'Off-road', road: false };
+  const land = landUse(x, z);
+  if (land === LAND.PADDY) return { y, grip: 0.5, type: 'dirt', label: 'Sawah', road: false };
+  if (land === LAND.URBAN || land === LAND.HIGHRISE || land === LAND.INDUSTRY || land === LAND.OLDTOWN)
+    return { y, grip: 0.82, type: 'paving', label: 'Pelataran', road: false };
+  return { y, grip: 0.66, type: 'grass', label: 'Off-road', road: false };
 }

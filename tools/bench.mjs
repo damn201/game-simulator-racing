@@ -4,7 +4,7 @@ export default async (p) => {
   console.log(await p.evaluate(() => {
     const g = window.__game, out = [];
     g.state.speed = 0;
-    for (const [i, n] of [[0, 'kota'], [4, 'gunung'], [1, 'desa'], [5, 'pantai']]) {
+    for (const [i, n] of [[1, 'pusat kota'], [6, 'puncak'], [5, 'sawah'], [4, 'muara angke']]) {
       const row = { lokasi: n };
       for (const on of [false, true]) {
         g.culling.enabled = on; g.hud.actions.teleport(i); g.tick(12, 1 / 30, false); g.tick(1);

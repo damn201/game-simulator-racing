@@ -1,32 +1,37 @@
 // Antarmuka: menu, HUD, minimap, kontrol sentuh.
-import { WORLD, ROADS, coastZ, westX, ZONES } from './layout.js';
+import { WORLD, LAND, ROADS, RIVERS, DISTRICT_LABELS, landUse, seaDist } from './layout.js';
 import { gridH } from './terrain.js';
 import { ROUTES } from './race.js';
 
 const $ = (id) => document.getElementById(id);
 export const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 
-export function makeMapCanvas(grid, scale = 0.6) {
+export function makeMapCanvas(grid, scale = 0.42) {
   const w = Math.round((WORLD.maxX - WORLD.minX) * scale), h = Math.round((WORLD.maxZ - WORLD.minZ) * scale);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d');
   const img = g.createImageData(w, h);
-  const P = ZONES.paddy, Ct = ZONES.city;
+  const LC = {
+    [LAND.OUTSIDE]: [58, 82, 52], [LAND.URBAN]: [104, 100, 96], [LAND.INDUSTRY]: [122, 108, 100], [LAND.PARK]: [56, 106, 58],
+    [LAND.PADDY]: [118, 140, 66], [LAND.TAMBAK]: [52, 100, 108], [LAND.HIGHRISE]: [126, 124, 134], [LAND.OLDTOWN]: [140, 104, 82],
+  };
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const wx = WORLD.minX + x / scale, wz = WORLD.minZ + y / scale;
-    const hh = gridH(grid, wx, wz), sh = (hh - gridH(grid, wx + 6, wz + 6)) * 7;
-    let col = [52, 92, 48];
-    if (hh > 40) col = [92, 98, 66];
-    if (hh > 90) col = [150, 146, 138];
-    if (Math.min(coastZ(wx) - wz, wx - westX(wz)) < 55) col = [200, 180, 128];
-    if (wx > P.x0 && wx < P.x1 && wz > P.z0 && wz < P.z1) col = [112, 150, 62];
-    if (wx > Ct.x0 && wx < Ct.x1 && wz > Ct.z0 && wz < Ct.z1) col = [112, 112, 118];
-    if (hh < 0) col = [34, 92, 122];
+    const hh = gridH(grid, wx, wz), sh = (hh - gridH(grid, wx + 6, wz + 6)) * 5;
+    const water = seaDist(wx, wz) < 0;
+    const col = water ? [28, 66, 90] : LC[landUse(wx, wz)] ?? LC[LAND.URBAN];
     const i = (y * w + x) * 4;
-    for (let k = 0; k < 3; k++) img.data[i + k] = col[k] + (hh < 0 ? 0 : sh);
+    for (let k = 0; k < 3; k++) img.data[i + k] = col[k] + (water ? 0 : sh);
     img.data[i + 3] = 255;
   }
   g.putImageData(img, 0, 0);
+  g.lineCap = g.lineJoin = 'round';
+  g.strokeStyle = '#2f6f92'; g.lineWidth = Math.max(2, 20 * scale);
+  for (const r of RIVERS) {
+    g.beginPath();
+    r.forEach(([x, z], i) => g[i ? 'lineTo' : 'moveTo']((x - WORLD.minX) * scale, (z - WORLD.minZ) * scale));
+    g.stroke();
+  }
   const style = { highway: ['#ffc845', 16], asphalt: ['#e8ebef', 10], village: ['#f4d9a8', 7], dirt: ['#b98a5a', 6] };
   g.lineCap = g.lineJoin = 'round';
   for (const r of ROADS) {
@@ -59,7 +64,7 @@ export class HUD {
     $('btnPause').onclick = () => actions.pause();
     $('btnAgain').onclick = () => actions.again();
     $('btnFinishMenu').onclick = () => actions.menu();
-    for (const id of ['selTime', 'selQuality', 'selTraffic', 'selPolice', 'selSeason', 'selSpeed']) $(id).onchange = (e) => actions[id](e.target.value);
+    for (const id of ['selCar', 'selTime', 'selQuality', 'selTraffic', 'selPolice', 'selSeason', 'selSpeed']) $(id).onchange = (e) => actions[id](e.target.value);
     for (const b of document.querySelectorAll('[data-tp]')) b.onclick = () => actions.teleport(+b.dataset.tp);
     $('btnMap').onclick = () => this.toggleMap();
     $('bigmap').onclick = () => this.toggleMap(false);
@@ -141,7 +146,8 @@ export class HUD {
     const g = c.getContext('2d');
     g.drawImage(canvas, 0, 0);
     g.font = 'bold 30px sans-serif'; g.textAlign = 'center'; g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,.75)'; g.fillStyle = '#fff';
-    for (const [t, x, z] of [['KOTA', 485, 120], ['DESA', -640, -150], ['SAWAH', -720, 290], ['KAMPUNG NELAYAN', -580, 640], ['PEGUNUNGAN', 150, -660], ['PANTAI', 400, 680], ['HUTAN', 880, -520], ['DANAU', -55, -400]]) {
+    const big = ['Monas', 'Kota Tua', 'Tanjung Priok', 'Muara Angke', 'Cengkareng', 'Kalideres', 'Kelapa Gading', 'Cakung', 'Rorotan', 'Tanah Abang', 'Senayan', 'Kebayoran Baru', 'Kebon Jeruk', 'Pondok Indah', 'Ragunan', 'Jagakarsa', 'Jatinegara', 'Halim', 'Taman Mini', 'Cibubur'];
+    for (const [t, x, z] of [...DISTRICT_LABELS.filter((d) => big.includes(d[0])), ['LAUT JAWA', -300, -2200], ['PERBUKITAN BOGOR', 100, 2520]]) {
       const px = (x - WORLD.minX) * scale, py = (z - WORLD.minZ) * scale;
       g.strokeText(t, px, py); g.fillText(t, px, py);
     }

@@ -1,4 +1,4 @@
-// Coupe widebody orisinal "Nusa RS-5": bodi loft high-poly, cat clearcoat berlapis, roda, aero.
+// Dua mobil orisinal, coupe widebody "Nusa RS-5" dan hypercar "Nusa Garuda": bodi loft high-poly, cat clearcoat berlapis, roda, aero.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -92,8 +92,16 @@ function loft(zs, ring, closedEnds = true) {
 
 const range = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n);
 
-function bodyRing(z) {
-  const w = sample(BODY, z, 1), yb = sample(BODY, z, 2), ym = sample(BODY, z, 3), yt = sample(BODY, z, 4), f = flare(z), a = arch(z);
+// Profil hypercar: hidung baji rendah, pinggul belakang lebar, kabin maju.
+const BODY_GARUDA = [
+  [-2.28, 0.88, 0.36, 0.74, 0.8], [-2.1, 0.96, 0.24, 0.82, 0.9], [-1.5, 1.0, 0.18, 0.85, 0.9], [-0.9, 0.96, 0.16, 0.8, 0.85],
+  [-0.2, 0.89, 0.16, 0.7, 0.78], [0.5, 0.9, 0.16, 0.69, 0.76], [1.35, 0.97, 0.17, 0.75, 0.77], [1.82, 0.94, 0.18, 0.6, 0.64],
+  [2.12, 0.84, 0.19, 0.44, 0.48], [2.3, 0.64, 0.21, 0.33, 0.37],
+];
+const CAB_GARUDA = [[-1.1, 0.88, 0.7, 0.52], [-0.7, 1.03, 0.73, 0.5], [-0.2, 1.16, 0.75, 0.5], [0.25, 1.17, 0.75, 0.5], [0.65, 1.04, 0.75, 0.54], [1.05, 0.83, 0.74, 0.62], [1.3, 0.72, 0.72, 0.64]];
+
+function bodyRing(z, B = BODY) {
+  const w = sample(B, z, 1), yb = sample(B, z, 2), ym = sample(B, z, 3), yt = sample(B, z, 4), f = flare(z), a = arch(z);
   const half = [
     [0, yb], [w * 0.55, yb], [w * 0.88, yb + 0.01], [w * 0.97 + f * 0.6, yb + 0.07], [w + f, yb + 0.2],
     [w * 0.985 + f, (yb + ym) / 2 + 0.06], [w * 0.95 + f * 1.05, ym - 0.1], [w * 0.985 + f * 0.9, ym - 0.03],
@@ -109,8 +117,8 @@ function bodyRing(z) {
 // Kabin: z, atap, lebar bawah, lebar atap
 const CAB = [[-1.45, 0.98, 0.76, 0.6], [-1.0, 1.2, 0.77, 0.57], [-0.55, 1.34, 0.79, 0.57], [-0.1, 1.355, 0.79, 0.58], [0.3, 1.29, 0.79, 0.57], [0.7, 1.08, 0.79, 0.62], [1.02, 0.885, 0.78, 0.66]];
 
-function cabRing(z) {
-  const top = sample(CAB, z, 1), wb = sample(CAB, z, 2), wt = sample(CAB, z, 3), base = sample(BODY, z, 3) - 0.02;
+function cabRing(z, K = CAB, B = BODY) {
+  const top = sample(K, z, 1), wb = sample(K, z, 2), wt = sample(K, z, 3), base = sample(B, z, 3) - 0.02;
   const half = [[wb, base], [(wb + wt) / 2 + 0.03, (base + top) / 2], [wt, top - 0.07], [wt * 0.85, top - 0.012], [wt * 0.4, top + 0.012], [0, top + 0.018]];
   const curve = new THREE.CatmullRomCurve3(half.map(([x, y]) => new THREE.Vector3(x, y, 0)), false, 'centripetal');
   const pts = curve.getPoints(20).map((v) => [v.x, v.y]);
@@ -129,16 +137,20 @@ function decal(text, fg, w = 512, h = 128, bg = null, font = 'italic 900') {
   return new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.35, metalness: 0.1, polygonOffset: true, polygonOffsetFactor: -4 });
 }
 
-export function buildCar(color = '#c4101a', number = '5') {
-  const car = new THREE.Group(); car.name = 'Nusa_RS5';
+export function buildCar(color = '#c4101a', number = '5', model = 'rs5') {
+  const hyper = model === 'garuda';
+  const B = hyper ? BODY_GARUDA : BODY, K = hyper ? CAB_GARUDA : CAB;
+  const ring = (z) => bodyRing(z, B), cab = (z) => cabRing(z, K, B);
+  const car = new THREE.Group(); car.name = hyper ? 'Nusa_Garuda' : 'Nusa_RS5';
   const body = new THREE.Group(); body.name = 'bodi'; car.add(body);
   const paint = new THREE.MeshPhysicalMaterial({ color, metalness: 0.45, roughness: 0.34, clearcoat: 1, clearcoatRoughness: 0.06, side: THREE.DoubleSide });
   const black = new THREE.MeshPhysicalMaterial({ color: '#0c0d0f', metalness: 0.3, roughness: 0.38, clearcoat: 0.6, side: THREE.DoubleSide });
   const carbon = new THREE.MeshStandardMaterial({ color: '#15161a', metalness: 0.5, roughness: 0.55 });
-  const glass = new THREE.MeshPhysicalMaterial({ color: '#0a1620', metalness: 0.2, roughness: 0.04, transparent: true, opacity: 0.72, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false });
+  // kaca hypercar lebih pekat supaya tidak menyatu dengan cat putih di langit mendung
+  const glass = new THREE.MeshPhysicalMaterial({ color: hyper ? '#02060a' : '#0a1620', metalness: 0.2, roughness: 0.04, transparent: true, opacity: hyper ? 0.93 : 0.72, envMapIntensity: hyper ? 0.35 : 1, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false });
   const chrome = new THREE.MeshStandardMaterial({ color: '#cfd4da', metalness: 1, roughness: 0.18 });
   const rubber = new THREE.MeshStandardMaterial({ color: '#111113', roughness: 0.92 });
-  const rimMat = new THREE.MeshPhysicalMaterial({ color: '#141518', metalness: 0.85, roughness: 0.28, clearcoat: 0.5 });
+  const rimMat = new THREE.MeshPhysicalMaterial({ color: hyper ? '#b98a2e' : '#141518', metalness: 0.85, roughness: 0.28, clearcoat: 0.5 });
   const head = new THREE.MeshStandardMaterial({ color: '#dfe9ff', emissive: '#dfeaff', emissiveIntensity: 0.6, roughness: 0.1 });
   const tail = new THREE.MeshStandardMaterial({ color: '#5a0004', emissive: '#ff0a14', emissiveIntensity: 1.2, roughness: 0.2 });
 
@@ -147,23 +159,56 @@ export function buildCar(color = '#c4101a', number = '5') {
   };
   const box = (w, h, d, mat, x, y, z, r = 0.02, parent) => add(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2.1, h / 2.1, d / 2.1)), mat, x, y, z, parent);
 
-  for (const g of loft(range(-2.28, 2.28, 150), bodyRing)) add(g, paint);
+  for (const g of loft(range(-2.28, 2.28, 150), ring)) add(g, paint);
   // kabin kaca + atap cat
-  for (const g of loft(range(-1.45, 1.02, 60), cabRing, false)) add(g, glass).castShadow = false;
+  for (const g of loft(range(K[0][0], K[K.length - 1][0], 60), cab, false)) add(g, glass).castShadow = false;
   const roofRing = (z) => {
-    const r = cabRing(z); const n = r.length, k = 12;
+    const r = cab(z); const n = r.length, k = 12;
     return r.slice(Math.floor(n / 2) - k, Math.floor(n / 2) + k + 1).map(([x, y]) => [x * 1.004, y + 0.006]);
   };
   for (const g of loft(range(-0.62, 0.2, 20), roofRing, false)) add(g, paint);
   const pillar = (pts, rad) => add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), 24, rad, 8), paint);
   for (const s of [-1, 1]) {
-    const edge = (z, j) => { const r = cabRing(z); const p = r[j < 0 ? r.length + j : j]; return [Math.abs(p[0]) * s * 1.005, p[1] + 0.005, z]; };
+    const edge = (z0, j) => { const z = hyper ? z0 * (z0 < 0 ? 0.76 : 1.2) : z0; const r = cab(z); const p = r[j < 0 ? r.length + j : j]; return [Math.abs(p[0]) * s * 1.005, p[1] + 0.005, z]; };
     pillar([1.02, 0.75, 0.45, 0.2].map((z) => edge(z, 13)), 0.035);
     pillar([-0.62, -0.95, -1.25, -1.45].map((z) => edge(z, 13)), 0.07);
     pillar([-0.62, -0.2, 0.2].map((z) => edge(z, 13)), 0.025);
     pillar([-0.5, -0.45].map((z, i) => edge(z, i ? 13 : 1)), 0.03);
   }
 
+  const plane = (w, h, mat, x, y, z, ry, parent = body) => { const m = add(new THREE.PlaneGeometry(w, h), mat, x, y, z, parent); m.rotation.y = ry; m.castShadow = false; return m; };
+  if (hyper) garudaAero(); else rs5Aero();
+
+  function garudaAero() {
+    const teal = new THREE.MeshStandardMaterial({ color: '#0f8f8a', metalness: 0.6, roughness: 0.3 });
+    box(1.9, 0.04, 0.42, carbon, 0, 0.15, 2.16);
+    box(1.1, 0.12, 0.1, black, 0, 0.27, 2.27, 0.03);
+    box(1.85, 0.035, 0.5, carbon, 0, 0.2, -2.12);
+    for (let i = -4; i <= 4; i++) box(0.022, 0.17, 0.4, carbon, i * 0.17, 0.26, -2.18);
+    box(1.7, 0.2, 0.1, black, 0, 0.6, -2.26, 0.03);
+    box(1.62, 0.028, 0.03, tail, 0, 0.72, -2.31);
+    for (const s of [-1, 1]) {
+      // lampu bilah LED
+      const hl = box(0.46, 0.022, 0.06, head, s * 0.5, 0.5, 2.15, 0.01); hl.rotation.set(0.25, s * 0.42, 0);
+      const hk = box(0.52, 0.07, 0.1, black, s * 0.5, 0.48, 2.12, 0.02); hk.rotation.copy(hl.rotation);
+      // sirip ekor kembar pengganti sayap
+      const fin = box(0.035, 0.3, 0.72, paint, s * 0.74, 1.02, -1.85, 0.015); fin.rotation.set(0.28, 0, s * -0.16);
+      const tip = box(0.045, 0.035, 0.6, teal, s * 0.77, 1.17, -1.93, 0.01); tip.rotation.set(0.28, 0, s * -0.16);
+      // ceruk udara samping dan bilah toska
+      box(0.05, 0.3, 0.55, black, s * 0.93, 0.52, -0.6, 0.03).rotation.y = s * 0.16;
+      box(0.04, 0.035, 2.0, teal, s * 0.965, 0.22, 0.05);
+      box(0.12, 0.07, 1.9, carbon, s * 0.93, 0.16, 0.05);
+      box(0.18, 0.03, 0.05, carbon, s * 0.86, 0.86, 0.75);
+      box(0.18, 0.08, 0.12, paint, s * 0.99, 0.9, 0.75, 0.03);
+      const ex = add(new THREE.CylinderGeometry(0.075, 0.075, 0.24, 20, 1, true), chrome, s * 0.11, 0.46, -2.24);
+      ex.rotation.x = Math.PI / 2; chrome.side = THREE.DoubleSide;
+    }
+    box(0.34, 0.12, 0.012, decal('NS 1 RW', '#111', 256, 90, '#eef0f2', '900'), 0, 0.59, -2.32);
+    const name = decal('G A R U D A', '#0f8f8a');
+    for (const s of [-1, 1]) plane(0.6, 0.08, name, s * 0.935, 0.34, 0.2, s * Math.PI / 2);
+  }
+
+  function rs5Aero() {
   // Aero depan
   box(1.96, 0.05, 0.5, carbon, 0, 0.17, 2.23, 0.02);
   box(1.5, 0.2, 0.1, black, 0, 0.36, 2.27, 0.04);
@@ -216,7 +261,6 @@ export function buildCar(color = '#c4101a', number = '5') {
   for (const s of [-1, 1]) for (let k = 0; k < 4; k++) box(0.3, 0.014, 0.035, black, s * 0.36, sample(BODY, 1.3 - k * 0.09, 4) + 0.028, 1.3 - k * 0.09, 0.005);
 
   // Livery orisinal
-  const plane = (w, h, mat, x, y, z, ry, parent = body) => { const m = add(new THREE.PlaneGeometry(w, h), mat, x, y, z, parent); m.rotation.y = ry; m.castShadow = false; return m; };
   const brand = decal('NUSA WORKS', '#ffffff');
   const num = decal(number, '#111111', 128, 150, '#f4f4f4', '900');
   const small = decal('TELUK NUSA RACING', '#ffd23c');
@@ -228,12 +272,14 @@ export function buildCar(color = '#c4101a', number = '5') {
   const banner = decal('NUSA  WORKS', '#ffffff', 512, 72, '#0d0d10');
   const ws = add(new THREE.PlaneGeometry(1.06, 0.13), banner, 0, 1.265, 0.405);
   ws.rotation.set(-Math.atan2(0.42, 0.23) , 0, 0); ws.rotation.x = -1.03; ws.castShadow = false;
+  }
 
-  // Interior & pengemudi
-  box(1.4, 0.16, 0.3, carbon, 0, 0.93, 0.62);
-  for (const s of [-1, 1]) box(0.42, 0.42, 0.14, black, s * 0.34, 1.0, -0.52, 0.06);
-  add(new THREE.SphereGeometry(0.13, 20, 16), new THREE.MeshStandardMaterial({ color: '#e8e8ea', roughness: 0.25, metalness: 0.3 }), 0.34, 1.15, -0.2);
-  box(0.4, 0.26, 0.2, rubber, 0.34, 0.93, -0.24, 0.08);
+  // Interior & pengemudi (diturunkan pada kabin hypercar yang rendah)
+  const inside = new THREE.Group(); inside.position.y = hyper ? -0.18 : 0; body.add(inside);
+  box(1.4, 0.16, 0.3, carbon, 0, 0.93, 0.62, 0.02, inside);
+  for (const s of [-1, 1]) box(0.42, 0.42, 0.14, black, s * 0.34, 1.0, -0.52, 0.06, inside);
+  add(new THREE.SphereGeometry(0.13, 20, 16), new THREE.MeshStandardMaterial({ color: '#e8e8ea', roughness: 0.25, metalness: 0.3 }), 0.34, 1.15, -0.2, inside);
+  box(0.4, 0.26, 0.2, rubber, 0.34, 0.93, -0.24, 0.08, inside);
 
   // Roda
   const tireProfile = [[0.245, -0.14], [0.33, -0.15], [0.362, -0.13], [0.372, -0.08], [0.372, 0.08], [0.362, 0.13], [0.33, 0.15], [0.245, 0.14]].map(([x, y]) => new THREE.Vector2(x, y));
@@ -246,8 +292,10 @@ export function buildCar(color = '#c4101a', number = '5') {
     for (const off of [-0.05, 0, 0.05]) add(new THREE.TorusGeometry(0.373, 0.004, 4, 48), black, off, 0, 0, flip).rotation.y = Math.PI / 2;
     const barrel = add(new THREE.CylinderGeometry(0.25, 0.25, 0.27, 40, 1, true), rimMat, 0, 0, 0, flip); barrel.rotation.z = Math.PI / 2;
     add(new THREE.TorusGeometry(0.248, 0.018, 10, 48), chrome, 0.135, 0, 0, flip).rotation.y = Math.PI / 2;
-    for (let k = 0; k < 5; k++) {
-      const arm = new THREE.Group(); arm.rotation.x = (k / 5) * Math.PI * 2; flip.add(arm);
+    const spokes = hyper ? 11 : 5;
+    for (let k = 0; k < spokes; k++) {
+      const arm = new THREE.Group(); arm.rotation.x = (k / spokes) * Math.PI * 2; flip.add(arm);
+      if (hyper) { box(0.03, 0.2, 0.06, rimMat, 0.115, 0.15, 0.02, 0.012, arm).rotation.y = 0.6; continue; } // velg turbin
       for (const o of [-0.028, 0.028]) { const sp = box(0.035, 0.22, 0.032, rimMat, 0.115, 0.14, o, 0.012, arm); sp.rotation.x = o * 3.2; }
     }
     add(new THREE.CylinderGeometry(0.07, 0.08, 0.07, 20), rimMat, 0.11, 0, 0, flip).rotation.z = Math.PI / 2;

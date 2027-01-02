@@ -1,8 +1,7 @@
-// Properti hidup: lampu jalan + kerucut cahaya, perahu, burung, air terjun, daun & kunang-kunang.
+// Properti hidup: lampu jalan + kerucut cahaya, perahu, burung, bara api, air mancur, daun & kunang-kunang.
 import * as THREE from 'three';
 import { GeoBuilder, C, mulberry32 } from './util.js';
-import { uniforms, gridH } from './terrain.js';
-import { LAKE } from './layout.js';
+import { uniforms } from './terrain.js';
 import { loopingParticles } from './particles.js';
 import { chunked } from './lod.js';
 
@@ -79,34 +78,56 @@ void main(){ float rim=pow(abs(dot(normalize(vN),normalize(vV))),2.0); float d=l
   p.y += abs(p.x)*sin(uTime*7.0+ph)*0.55; gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(p,1.0); }`,
     fragmentShader: `void main(){ gl_FragColor=vec4(0.02,0.022,0.028,1.0); }`,
   });
-  const flocks = [[-600, 650, 30], [-200, -470, 75], [500, 150, 85], [-620, 200, 34], [650, -550, 160]];
+  const flocks = [[-650, -1500, 30], [-130, -700, 85], [-100, -1300, 60], [750, -1750, 45], [200, 2350, 130], [-1500, 200, 55]];
   const birds = new THREE.InstancedMesh(bg, birdMat, flocks.length * 14);
   const birdData = [];
   flocks.forEach(([x, z, y]) => { for (let i = 0; i < 14; i++) birdData.push({ x, z, y: y + rnd() * 9, r: 25 + rnd() * 35, a: rnd() * 1.6, s: 0.2 + rnd() * 0.08 }); });
   birds.frustumCulled = false; birds.name = 'birds';
   scene.add(birds);
 
-  // ---------- Air terjun di danau hulu ----------
-  let top = null;
-  for (let d = LAKE.r - 14; d < LAKE.r + 90; d += 2) {
-    const h = gridH(grid, LAKE.x, LAKE.z - d);
-    if (h > 16) { top = new THREE.Vector3(LAKE.x, h + 0.5, LAKE.z - d); break; }
-  }
-  if (!top) top = new THREE.Vector3(LAKE.x, 18, LAKE.z - LAKE.r);
-  loopingParticles(scene, {
-    count: 5200, color: '#dcecf2', size: 1.0, extra: { uFocus: { value: top } },
-    vertex: `float t=fract(seed.x+uTime*0.42);
-  float fall=t*t;
-  float lane=(seed.y-0.5)*(seed.y<0.5?1.0:1.4);
-  p=uFocus+vec3(lane*8.0*(1.0+t*0.8)+sin(t*9.0+seed.w*20.0)*0.5, -(uFocus.y)*fall, t*13.0+(seed.z-0.5)*2.5+sin(seed.y*31.0)*1.2);
-  s=0.3+seed.w*seed.w*1.3+t*1.2; a=(0.16+0.3*step(0.8,fract(seed.y*17.0)))*(1.0-smoothstep(0.85,1.0,t))*smoothstep(0.0,0.06,t);`,
+  // ---------- Bara api, lidah api, dan asap (perapian di Kota Tua & Monas) ----------
+  const at = (list, n) => {
+    // tiap partikel terikat pada satu sumber
+    const pts = list.length ? list : [[0, -100, 0]];
+    const a = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) a.set(pts[i % pts.length], i * 3);
+    return a;
+  };
+  const emitters = (list, n, opts) => {
+    const pts = loopingParticles(scene, { count: n, ...opts });
+    const a = at(list, n);
+    pts.geometry.setAttribute('position', new THREE.BufferAttribute(a, 3));
+    return pts;
+  };
+  const nf = built.fires.length || 1;
+  const flames = emitters(built.fires, nf * 46, {
+    color: '#ff7a1a', size: 0.85, additive: true,
+    vertex: `float t=fract(seed.x+uTime*(1.1+seed.w*0.7));
+  p=position+vec3((seed.y-0.5)*0.7*(1.0-t)+sin(uTime*7.0+seed.w*30.0)*0.09*t, t*1.7, (seed.z-0.5)*0.7*(1.0-t));
+  s=(0.25+seed.w*0.55)*(1.0-t*0.75); a=(1.0-t)*smoothstep(0.0,0.12,t)*0.85;`,
   });
-  loopingParticles(scene, {
-    count: 500, color: '#eaf4f8', size: 5, extra: { uFocus: { value: new THREE.Vector3(top.x, 0, top.z + 13) } },
-    vertex: `float t=fract(seed.x+uTime*0.28); float ang=seed.y*6.283;
-  p=uFocus+vec3(cos(ang)*(2.0+t*10.0)*seed.z, t*5.0*seed.w+0.3, sin(ang)*(1.0+t*7.0)*seed.z);
-  s=2.0+t*6.0; a=0.2*(1.0-t);`,
+  const embers = emitters(built.fires, nf * 40, {
+    color: '#ffa23c', size: 0.09, additive: true,
+    vertex: `float t=fract(seed.x+uTime*(0.14+seed.w*0.16));
+  p=position+vec3((seed.y-0.5)*1.2+sin(uTime*1.9+seed.w*40.0)*t*1.4+t*t*4.0, t*(6.0+seed.z*8.0), (seed.z-0.5)*1.2+cos(uTime*1.6+seed.y*35.0)*t*1.3);
+  s=0.05+seed.w*0.09; a=(1.0-t)*(0.55+0.45*sin(uTime*11.0+seed.w*60.0));`,
   });
+  const smoke = emitters(built.fires, nf * 16, {
+    color: '#3a3836', size: 3,
+    vertex: `float t=fract(seed.x+uTime*(0.08+seed.w*0.05));
+  p=position+vec3((seed.y-0.5)*0.8+t*t*9.0, 1.0+t*12.0, (seed.z-0.5)*0.8+sin(seed.w*20.0+uTime*0.4)*t*2.0);
+  s=0.8+t*4.5; a=0.28*(1.0-t)*smoothstep(0.0,0.15,t);`,
+  });
+  const nw = built.fountains.length || 1;
+  emitters(built.fountains, nw * 420, {
+    color: '#dcecf2', size: 0.3,
+    vertex: `float t=fract(seed.x+uTime*0.75); float ang=seed.y*6.2831853, r=(seed.z<0.25?0.35:2.4+seed.z*2.2);
+  float up=(seed.z<0.25?6.5:3.2);
+  p=position+vec3(cos(ang)*r*t, up*4.0*t*(1.0-t)-t*0.9, sin(ang)*r*t);
+  s=0.14+seed.w*0.3; a=0.65*(1.0-t*0.6);`,
+  });
+  // sumber di luar jangkauan pandang tidak perlu digambar
+  const fireFx = [flames, embers, smoke];
 
   // ---------- Daun gugur & kunang-kunang di sekitar pemain ----------
   const focus = { value: new THREE.Vector3() };
@@ -127,6 +148,11 @@ void main(){ float rim=pow(abs(dot(normalize(vN),normalize(vV))),2.0); float d=l
   p=mod(base-uFocus+vec3(32.0,0.0,32.0), vec3(64.0,22.0,64.0))+uFocus-vec3(32.0,2.0,32.0); a=0.9;`,
   });
   snow.visible = false;
+  loopingParticles(scene, {
+    count: 170, color: '#ff8a30', size: 0.055, additive: true, extra: { uFocus: focus },
+    vertex: `vec3 base=seed.xyz*vec3(56.0,10.0,56.0); base.y+=uTime*(0.4+seed.w); base.x+=uTime*0.9+sin(uTime*1.3+seed.w*30.0);
+  p=mod(base-uFocus+vec3(28.0,0.0,28.0), vec3(56.0,10.0,56.0))+uFocus-vec3(28.0,0.5,28.0); a=(0.3+0.7*abs(sin(uTime*4.0+seed.w*50.0)))*smoothstep(6.0,14.0,distance(p,cameraPosition));`,
+  });
 
   let lampTimer = 0, night = 0, season = null;
   const fliesOn = () => night > 0.8 && !season?.snow;

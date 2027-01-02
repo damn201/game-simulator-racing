@@ -1,22 +1,24 @@
 // Bilah rumput GPU: petak instanced yang mengikuti kamera, tinggi dibaca dari tekstur medan.
 // Bergoyang tertiup angin, rebah dilindas mobil, dan tembus cahaya saat melawan matahari.
 import * as THREE from 'three';
-import { WORLD, ZONES, ROADS, riverDist, coastZ, westX } from './layout.js';
+import { WORLD, LAND, ROADS, landUse, riverDist, seaDist } from './layout.js';
 import { gridH, uniforms } from './terrain.js';
 import { mulberry32, fbm } from './util.js';
 
-const STEP = 2;
+const STEP = 3;
 
 // Tekstur R = tinggi, G = boleh ditumbuhi rumput.
-function fieldTexture(grid, occupied) {
-  const nx = (WORLD.maxX - WORLD.minX) / STEP + 1, nz = (WORLD.maxZ - WORLD.minZ) / STEP + 1;
+function fieldTexture(grid, occ) {
+  // harus bulat: dipakai sebagai ukuran tekstur
+  const nx = Math.floor((WORLD.maxX - WORLD.minX) / STEP) + 1, nz = Math.floor((WORLD.maxZ - WORLD.minZ) / STEP) + 1;
   const height = new Float32Array(nx * nz), mask = new Uint8Array(nx * nz);
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) height[j * nx + i] = gridH(grid, WORLD.minX + i * STEP, WORLD.minZ + j * STEP);
-  const inR = (r, x, z, m) => x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m;
   for (let j = 1; j < nz - 1; j++) for (let i = 1; i < nx - 1; i++) {
     const k = j * nx + i, x = WORLD.minX + i * STEP, z = WORLD.minZ + j * STEP, y = height[k];
-    if (y < 0.8 || y > 82 || inR(ZONES.city, x, z, 2) || inR(ZONES.paddy, x, z, 3)) continue;
-    if (Math.min(coastZ(x) - z, x - westX(z)) < 62 || riverDist(x, z) < 27) continue;
+    if (y < 0.8 || y > 82 || occ.at(x, z)) continue;
+    const land = landUse(x, z);
+    if (land !== LAND.OUTSIDE && land !== LAND.PARK && !(land === LAND.URBAN && fbm(x / 47 + 11, z / 47) > 0.56)) continue;
+    if (seaDist(x, z) < 14 || riverDist(x, z) < 20) continue;
     if (Math.hypot(height[k + 1] - height[k - 1], height[k + nx] - height[k - nx]) / (2 * STEP) > 0.75) continue;
     if (fbm(x / 55, z / 55) > 0.68) continue; // bercak tanah, sama dengan medan
     mask[k] = 255;
@@ -30,7 +32,6 @@ function fieldTexture(grid, occupied) {
     const a = road.pts[i - 1], b = road.pts[i];
     for (let t = 0; t <= 1; t += 0.5) clearDisc(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, road.w / 2 + 1.6);
   }
-  for (const [x, z, r] of occupied) clearDisc(x, z, r * 0.85);
   const data = new Uint16Array(nx * nz * 2), H = THREE.DataUtils.toHalfFloat;
   for (let k = 0; k < nx * nz; k++) { data[k * 2] = H(height[k]); data[k * 2 + 1] = H(mask[k] / 255); }
   const tex = new THREE.DataTexture(data, nx, nz, THREE.RGFormat, THREE.HalfFloatType);
@@ -61,10 +62,10 @@ function bladeGeometry(count, size) {
 }
 
 export class GrassField {
-  constructor(scene, grid, occupied) {
+  constructor(scene, grid, occ) {
     const SIZE = 70;
     this.max = 90000;
-    const field = fieldTexture(grid, occupied);
+    const field = fieldTexture(grid, occ);
     this.u = {
       tField: { value: field.tex }, uDim: { value: new THREE.Vector2(field.nx, field.nz) }, uMin: { value: new THREE.Vector2(WORLD.minX, WORLD.minZ) },
       uCenter: { value: new THREE.Vector2() }, uSize: { value: SIZE }, uCar: { value: new THREE.Vector3(0, -999, 0) },

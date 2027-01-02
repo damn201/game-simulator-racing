@@ -52,7 +52,7 @@ export class Police {
     for (let i = 0; i < 80; i++) {
       const id = Math.floor(this.rnd() * this.graph.nodes.length), n = this.graph.nodes[id];
       const dx = n.x - target.pos.x, dz = n.z - target.pos.z, d = Math.hypot(dx, dz);
-      if (d < rmin || d > rmax || Math.abs(n.y - target.pos.y) > 30) continue;
+      if (d < rmin || d > rmax || Math.abs(n.y - target.pos.y) > 30 || this.graph.roads[n.road].def.noTraffic) continue;
       const score = -(dx * fx + dz * fz) / d - d / 600; // lebih suka dari belakang
       if (score > bs) { bs = score; best = id; }
     }

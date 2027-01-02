@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Teluk Nusa Racing</title>
+<title>Jakarta Nusa Racing</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden;background:#05070d;color:#fff;font:14px/1.45 system-ui,Segoe UI,sans-serif;touch-action:none;user-select:none}
@@ -70,18 +70,19 @@ body.touch #dash{bottom:170px}
 <canvas id="view"></canvas>
 
 <div id="loading">
-  <h1>TELUK <span>NUSA</span></h1>
+  <h1>JAKARTA <span>NUSA</span></h1>
   <div class="track"><div id="bar"></div></div>
   <div id="loadtext">Memuat</div>
 </div>
 
 <section id="title" class="screen" hidden>
-  <h1>TELUK<br><span>NUSA</span> RACING</h1>
-  <p class="sub">Dunia terbuka: kota pesisir, jalan tol, pegunungan, desa, sawah, dan kampung nelayan.</p>
+  <h1>JAKARTA<br><span>NUSA</span> RACING</h1>
+  <p class="sub">Dunia terbuka berdasarkan peta Jakarta: jalan tol, pusat kota, Kota Tua, pelabuhan, kampung, sawah, dan perbukitan.</p>
   <div class="col">
     <button id="btnFree"><b>Jelajah Bebas</b><small>Keliling peta dan hancurkan apa yang rapuh</small></button>
     <button id="btnChase"><b>Kejar-kejaran Polisi</b><small>Mulai sebagai buronan bintang 2, loloskan diri</small></button>
     <div class="col" id="races"></div>
+    <label>Mobil <select id="selCar"><option value="garuda">Nusa Garuda (putih)</option><option value="rs5">Nusa RS-5 (merah)</option></select></label>
   </div>
   <div class="keys">
     <kbd>W A S D</kbd> / panah: kemudi &nbsp; <kbd>Spasi</kbd> drift &nbsp; <kbd>Shift</kbd> nitro &nbsp; <kbd>C</kbd> kamera &nbsp; <kbd>T</kbd> waktu &nbsp; <kbd>Y</kbd> musim &nbsp; <kbd>M</kbd> peta &nbsp; <kbd>R</kbd> reset &nbsp; <kbd>1-8</kbd> teleport &nbsp; <kbd>N</kbd> suara &nbsp; <kbd>F3</kbd> statistik &nbsp; <kbd>L</kbd> LOD &nbsp; <kbd>Esc</kbd> jeda
@@ -116,8 +117,8 @@ body.touch #dash{bottom:170px}
   </div>
   <p class="sub">Teleport ke:</p>
   <div class="row">
-    <button data-tp="0">Kota</button><button data-tp="1">Desa</button><button data-tp="2">Sawah</button><button data-tp="3">Kampung Nelayan</button>
-    <button data-tp="4">Pegunungan</button><button data-tp="5">Pantai</button><button data-tp="6">Gerbang Tol</button><button data-tp="7">Pom Bensin</button>
+    <button data-tp="0">Monas</button><button data-tp="1">Bundaran HI</button><button data-tp="2">Kota Tua</button><button data-tp="3">Tanjung Priok</button>
+    <button data-tp="4">Muara Angke</button><button data-tp="5">Sawah Rorotan</button><button data-tp="6">Puncak</button><button data-tp="7">Jalan Tol</button>
   </div>
   <div class="row"><button id="btnResume">Lanjutkan</button><button id="btnMenu">Menu utama</button></div>
 </section>

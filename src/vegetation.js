@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mulberry32, GeoBuilder, C, fbm, smooth } from './util.js';
 import { leafTexture } from './textures.js';
-import { WORLD, ZONES, nearestRoad, riverDist, coastZ, westX, paddyLevel, LAKE } from './layout.js';
+import { WORLD, LAND, nearestRoad, riverDist, seaDist, landUse, paddyLevel } from './layout.js';
 import { gridH, uniforms } from './terrain.js';
 import { snowPatch } from './season.js';
 
@@ -221,17 +221,31 @@ function tuftGeo(blades, h, spread, colA, colB, seed) {
   return g;
 }
 
-// Instanced per petak 300 m. Kembalikan penunjuk ke setiap instance agar bisa disembunyikan.
-function scatter(scene, geo, mat, list, { cast = true, name, tint = 0, low = null, lodDist = 0 } = {}) {
+// Pohon mati: ranting hasil space colonization tanpa daun.
+function deadTree(seed) {
+  const { nodes, rad } = colonize(seed, { attractors: 55, radius: 2.6, height: 3.6, trunk: 2.6, step: 0.6, influence: 3.2, kill: 0.9 });
+  const wood = new GeoBuilder();
+  for (let i = 1; i < nodes.length; i++) {
+    const n = nodes[i], p = nodes[n.parent];
+    tube(wood, p.p, n.p, rad[n.parent] * 1.25, rad[i] * 1.05, rad[i] > 0.14 ? 7 : 3, C('#4a4038'));
+  }
+  return wood.geometry();
+}
+
+// Instanced per petak. Tiap petak memakai satu varian geometri (hemat draw call).
+// Kembalikan penunjuk ke setiap instance agar bisa disembunyikan.
+function scatter(scene, variants, mat, list, { cast = true, name, tint = 0, lodDist = 0, cell = 400 } = {}) {
   const cells = new Map();
   for (const it of list) {
-    const k = Math.floor(it.x / 300) + ':' + Math.floor(it.z / 300);
+    const k = Math.floor(it.x / cell) + ':' + Math.floor(it.z / cell);
     if (!cells.has(k)) cells.set(k, []);
     cells.get(k).push(it);
   }
   const o = new THREE.Object3D(), c = new THREE.Color(), rnd = mulberry32(5 + list.length), meshes = [];
-  for (const items of cells.values()) {
-    const m = new THREE.InstancedMesh(geo, mat, items.length);
+  for (const [key, items] of cells) {
+    const [cx, cz] = key.split(':').map(Number);
+    const v = variants[(((cx * 7 + cz * 13) % variants.length) + variants.length) % variants.length];
+    const m = new THREE.InstancedMesh(v.geo, mat, items.length);
     items.forEach((it, i) => {
       o.position.set(it.x, it.y, it.z); o.rotation.set(0, it.rot ?? rnd() * 6.283, 0); o.scale.setScalar(it.s ?? 1); o.updateMatrix();
       m.setMatrixAt(i, o.matrix);
@@ -241,8 +255,8 @@ function scatter(scene, geo, mat, list, { cast = true, name, tint = 0, low = nul
     m.computeBoundingSphere();
     m.castShadow = cast; m.receiveShadow = true; m.name = name;
     scene.add(m); meshes.push(m);
-    if (low) { // LOD jauh berbagi matriks yang sama
-      const l = new THREE.InstancedMesh(low, mat, items.length);
+    if (v.low) { // LOD jauh berbagi matriks yang sama
+      const l = new THREE.InstancedMesh(v.low, mat, items.length);
       l.instanceMatrix = m.instanceMatrix; l.instanceColor = m.instanceColor;
       l.boundingSphere = m.boundingSphere; l.castShadow = false; l.receiveShadow = false; l.name = name + '_lod';
       l.visible = false; scene.add(l);
@@ -260,45 +274,58 @@ export function buildVegetation(scene, grid, col, extra) {
   const rnd = mulberry32(77);
   const R = (a, b) => a + rnd() * (b - a);
   const H = (x, z) => gridH(grid, x, z);
-  const trees = { oak: [[], [], []], pine: [[], []], palm: [[], []], bush: [], grass: [], flower: [] };
-
-  const inRect = (r, x, z, m = 0) => x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m;
+  const occ = extra.occ;
+  const trees = { oak: [], pine: [], palm: [], bush: [], dead: [] };
   const slope = (x, z) => Math.hypot(H(x + 3, z) - H(x - 3, z), H(x, z + 3) - H(x, z - 3)) / 6;
-  const clear = (x, z, r) => {
-    const n = nearestRoad(x, z);
-    if (n && n.dist < r) return false;
-    return extra.occupied.every((o) => Math.hypot(o[0] - x, o[1] - z) > o[2]);
+  const roadClear = (x, z, m) => { const n = nearestRoad(x, z); return !n || n.dist > m; };
+  const put = (kind, x, y, z, s, r) => {
+    trees[kind].push({ x, y, z, s, r });
+    if (kind !== 'bush') occ.disc(x, z, 1.5);
   };
 
-  const step = 11.5;
-  for (let gz = WORLD.minZ + 5; gz < WORLD.maxZ; gz += step) for (let gx = WORLD.minX + 5; gx < WORLD.maxX; gx += step) {
-    const x = gx + R(-5, 5), z = gz + R(-5, 5);
-    if (inRect(ZONES.city, x, z, 6) || inRect(ZONES.paddy, x, z, 5)) continue;
+  // ---------- Hutan, kebun, dan pohon di sela kampung ----------
+  const step = 15;
+  for (let gz = WORLD.minZ + 8; gz < WORLD.maxZ - 8; gz += step) for (let gx = WORLD.minX + 8; gx < WORLD.maxX - 8; gx += step) {
+    const x = gx + R(-6.5, 6.5), z = gz + R(-6.5, 6.5);
+    const land = landUse(x, z);
+    if (land === LAND.WATER || land === LAND.PADDY || land === LAND.TAMBAK || land === LAND.HIGHRISE) continue;
+    if (occ.at(x, z) || riverDist(x, z) < 20 || !roadClear(x, z, 3.5)) continue;
     const y = H(x, z);
-    const coast = Math.min(coastZ(x) - z, x - westX(z));
-    if (y < 0.7 || riverDist(x, z) < 24 || slope(x, z) > 0.95 || !clear(x, z, 4)) continue;
-    const forest = fbm(x / 140 + 3, z / 140) + smooth(-260, -420, z) * 0.22 + smooth(850, 950, x) * 0.15;
-    if (coast < 85) {
-      if (coast > 8 && rnd() < 0.13) trees.palm[rnd() < 0.5 ? 0 : 1].push({ x, y: y - 0.15, z, s: R(0.75, 1.15), r: 0.4 });
+    if (y < 0.8) continue;
+    const coast = seaDist(x, z);
+    if (coast < 60) {
+      if (coast > 6 && rnd() < (land === LAND.OUTSIDE ? 0.22 : 0.08)) put('palm', x, y - 0.15, z, R(0.75, 1.15), 0.4);
       continue;
     }
-    if (inRect(ZONES.village, x, z, 10) && rnd() < 0.55) continue;
-    if (forest > 0.56 && rnd() < 0.8) {
-      const high = y > 30 || z < -330;
-      if (y > 100 && rnd() < 0.7) continue;
-      if (high || rnd() < 0.3) trees.pine[rnd() < 0.5 ? 0 : 1].push({ x, y: y - 0.2, z, s: R(0.7, 1.3), r: 0.45 });
-      else trees.oak[Math.floor(rnd() * 3)].push({ x, y: y - 0.15, z, s: R(0.75, 1.3), r: 0.55 });
-    } else if (rnd() < 0.045) trees.oak[Math.floor(rnd() * 3)].push({ x, y: y - 0.1, z, s: R(0.6, 1.0), r: 0.5 });
-    else if (rnd() < 0.2 && y < 95) trees.bush.push({ x, y: y - 0.1, z, s: R(0.6, 1.4) });
+    if (land === LAND.INDUSTRY) { if (rnd() < 0.03) put('bush', x, y - 0.1, z, R(0.6, 1.2)); continue; }
+    if (land === LAND.URBAN || land === LAND.OLDTOWN) {
+      const k = rnd();
+      if (k < 0.1) put('oak', x, y - 0.15, z, R(0.55, 0.9), 0.45);
+      else if (k < 0.13) put('palm', x, y - 0.15, z, R(0.65, 0.95), 0.35);
+      continue;
+    }
+    if (slope(x, z) > 0.95) continue;
+    if (land === LAND.PARK) {
+      if (rnd() < 0.5) put('oak', x, y - 0.15, z, R(0.8, 1.35), 0.55); else if (rnd() < 0.2) put('bush', x, y - 0.1, z, R(0.7, 1.4));
+      continue;
+    }
+    // pinggiran dan perbukitan
+    const hill = smooth(1900, 2200, z);
+    const forest = fbm(x / 140 + 3, z / 140) + hill * 0.24;
+    if (forest > 0.62 && rnd() < 0.75) {
+      if (hill > 0.5 && (y > 22 || rnd() < 0.3)) put('pine', x, y - 0.2, z, R(0.7, 1.3), 0.45);
+      else put('oak', x, y - 0.15, z, R(0.75, 1.3), 0.55);
+    } else {
+      const k = rnd();
+      if (k < 0.035) put('oak', x, y - 0.1, z, R(0.6, 1.0), 0.5);
+      else if (k < 0.07) put('palm', x, y - 0.15, z, R(0.7, 1.05), 0.35);
+      else if (k < 0.17) put('bush', x, y - 0.1, z, R(0.6, 1.4));
+      else if (k < 0.178) put('dead', x, y - 0.1, z, R(0.7, 1.1), 0.35);
+    }
   }
-  // pohon kota
-  for (const [x, y, z] of extra.cityTrees) trees.oak[Math.floor(rnd() * 3)].push({ x, y, z, s: R(0.55, 0.75), r: 0.45 });
-  // palem pantai selatan
-  for (let x = -1000; x < 1050; x += 17) {
-    const z = coastZ(x) - R(14, 40);
-    if (x > ZONES.fishing.x0 - 15 && x < ZONES.fishing.x1 + 15 && rnd() < 0.7) continue;
-    if (clear(x, z, 3) && riverDist(x, z) > 24 && H(x, z) > 0.5) trees.palm[rnd() < 0.5 ? 0 : 1].push({ x: x + R(-6, 6), y: H(x, z) - 0.15, z, s: R(0.75, 1.15), r: 0.4 });
-  }
+  // pohon peneduh di tepi jalan raya
+  for (const [x, y, z] of extra.cityTrees) put('oak', x, y, z, R(0.55, 0.75), 0.45);
+  for (const [x, y, z] of extra.deadTrees) trees.dead.push({ x, y, z, s: R(0.8, 1.2), r: 0.35 });
 
   const tex = { broad: leafTexture('broad', 11), pine: leafTexture('pine', 12), palm: leafTexture('palm', 13) };
   const leafMat = (map, amp, kind) => wind(new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, alphaToCoverage: true, side: THREE.DoubleSide, vertexColors: true, roughness: 0.8 }), amp, 1.3, kind);
@@ -306,94 +333,114 @@ export function buildVegetation(scene, grid, col, extra) {
   const mats = { oak: leafMat(tex.broad, 0.012, 'broad'), pine: leafMat(tex.pine, 0.008, 'ever'), palm: leafMat(tex.palm, 0.02, 'ever') };
   const gens = { oak: [broadleaf(3), broadleaf(8), broadleaf(15)], pine: [pine(1), pine(2)], palm: [palm(4), palm(9)] };
 
-  const low = {
-    palm: [palm(4, true), palm(9, true)],
-    oak: { wood: lowTrunk(3.5), leaves: lowLeaves(7, 6, 5, 3, 0.85) },
-    pine: { wood: lowTrunk(3), leaves: (() => { const b = new GeoBuilder(); for (let k = 0; k < 3; k++) card(b, 0, 5, 0, 4.4, 7, k * Math.PI / 3, 0, new THREE.Color(0.85, 0.85, 0.85), [0, 3, 0]); return b.geometry(); })() },
-  };
-  for (const kind of ['oak', 'pine', 'palm']) gens[kind].forEach((g, v) => {
-    const list = trees[kind][v];
-    scatter(scene, g.wood, barkMat, list, { name: kind + '_wood', low: kind === 'palm' ? low.palm[v].wood : low[kind].wood, lodDist: 190 });
-    scatter(scene, g.leaves, mats[kind], list, { name: kind + '_leaves', tint: 0.22, low: kind === 'palm' ? low.palm[v].leaves : low[kind].leaves, lodDist: 190 });
-    for (const t of list) col.circle(t.x, t.z, t.r * (t.s ?? 1), t.y + 9);
-  });
-  const bushMeshes = scatter(scene, bushGeo(), leafMat(tex.broad, 0.03, 'grass'), trees.bush, { name: 'bush', tint: 0.25, cast: false });
+  const oakLow = { wood: lowTrunk(3.5), leaves: lowLeaves(7, 6, 5, 3, 0.85) };
+  const pineLow = { wood: lowTrunk(3), leaves: (() => { const b = new GeoBuilder(); for (let k = 0; k < 3; k++) card(b, 0, 5, 0, 4.4, 7, k * Math.PI / 3, 0, new THREE.Color(0.85, 0.85, 0.85), [0, 3, 0]); return b.geometry(); })() };
+  const low = { oak: gens.oak.map(() => oakLow), pine: gens.pine.map(() => pineLow), palm: [palm(4, true), palm(9, true)] };
+  for (const kind of ['oak', 'pine', 'palm']) {
+    const list = trees[kind];
+    for (const part of ['wood', 'leaves'])
+      scatter(scene, gens[kind].map((g, v) => ({ geo: g[part], low: low[kind][v][part] })), part === 'wood' ? barkMat : mats[kind], list,
+        { name: `${kind}_${part}`, tint: part === 'leaves' ? 0.22 : 0, lodDist: 170 });
+    for (const t of list) col.circle(t.x, t.z, t.r * t.s, t.y + 9);
+  }
+  scatter(scene, [{ geo: deadTree(31) }, { geo: deadTree(47) }], barkMat, trees.dead, { name: 'dead_wood', cell: 600 });
+  for (const t of trees.dead) col.circle(t.x, t.z, t.r * t.s, t.y + 7);
+  const bushMeshes = scatter(scene, [{ geo: bushGeo() }], leafMat(tex.broad, 0.03, 'grass'), trees.bush, { name: 'bush', tint: 0.25, cast: false });
 
   // ---------- Pohon muda (bisa ditumbangkan) ----------
   const young = [];
   for (const [x, y, z] of extra.smallTrees) young.push({ x, y, z, s: R(0.32, 0.44) });
   let tries = 0;
-  while (young.length < 620 && tries++ < 20000) {
-    const x = R(WORLD.minX + 140, WORLD.maxX - 100), z = R(-420, 540);
-    if (inRect(ZONES.city, x, z, 8) || inRect(ZONES.paddy, x, z, 5)) continue;
+  while (young.length < 1500 && tries++ < 60000) {
+    const x = R(WORLD.minX + 20, WORLD.maxX - 20), z = R(WORLD.minZ + 20, WORLD.maxZ - 20);
     const n = nearestRoad(x, z);
-    if (!n || n.dist < 2 || n.dist > 9 || n.road.type === 'highway') continue;
+    if (!n || n.dist < 2 || n.dist > 8 || n.road.type === 'highway' || n.road.noTraffic) continue;
     const y = H(x, z);
-    if (y < 0.7 || riverDist(x, z) < 24 || !extra.occupied.every((o) => Math.hypot(o[0] - x, o[1] - z) > o[2])) continue;
+    if (y < 0.8 || riverDist(x, z) < 20 || occ.at(x, z)) continue;
     young.push({ x, y: y - 0.1, z, s: R(0.3, 0.46) });
+    occ.disc(x, z, 1);
   }
   const yg = broadleaf(21);
-  scatter(scene, yg.wood, barkMat, young, { name: 'young_wood', low: lowTrunk(3.5), lodDist: 190 });
-  scatter(scene, yg.leaves, mats.oak, young, { name: 'young_leaves', tint: 0.2, low: lowLeaves(6, 5, 4.6, 2, 0.9), lodDist: 190 });
+  scatter(scene, [{ geo: yg.wood, low: lowTrunk(3.5) }], barkMat, young, { name: 'young_wood', lodDist: 170 });
+  scatter(scene, [{ geo: yg.leaves, low: lowLeaves(6, 5, 4.6, 2, 0.9) }], mats.oak, young, { name: 'young_leaves', tint: 0.2, lodDist: 170 });
   for (const t of young) {
     col.destructible({ x: t.x, y: t.y, z: t.z, r: 0.45, top: 2.6, type: 'Pohon kecil', score: 40, colors: [C('#6d5440'), C('#4f7a2a'), C('#6a9a34'), C('#86ad3e')], pieces: 26, size: [0.45, 0.08, 0.28], hide: hideRefs(t.refs) });
   }
 
-  // ---------- Rumput & bunga di tepi jalan dan lapangan ----------
-  const grass = [];
+  // ---------- Semak liar di tepi jalan ----------
+  const weeds = [];
   tries = 0;
-  while (grass.length < 26000 && tries++ < 120000) {
-    const x = R(WORLD.minX + 100, WORLD.maxX - 60), z = R(-520, 600);
-    if (inRect(ZONES.city, x, z, 0) || inRect(ZONES.paddy, x, z, 0)) continue;
+  while (weeds.length < 30000 && tries++ < 400000) {
+    const x = R(WORLD.minX + 10, WORLD.maxX - 10), z = R(WORLD.minZ + 10, WORLD.maxZ - 10);
     const n = nearestRoad(x, z);
-    if (!n || n.dist < 0.8 || n.dist > 22) continue;
+    if (!n || n.dist < 0.9 || n.dist > 14) continue;
+    const land = landUse(x, z);
+    if (land !== LAND.OUTSIDE && land !== LAND.PARK) continue;
     const y = H(x, z);
-    if (y < 0.8 || riverDist(x, z) < 25 || Math.min(coastZ(x) - z, x - westX(z)) < 70) continue;
-    grass.push({ x, y: y - 0.05, z, s: R(0.7, 1.5) });
+    if (y < 0.8 || riverDist(x, z) < 20) continue;
+    weeds.push({ x, y: y - 0.05, z, s: R(0.7, 1.5) });
   }
   const bladeMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85 }), 0.16, 0.7, 'grass');
-  const grassMeshes = scatter(scene, tuftGeo(14, 0.55, 0.45, '#3f6420', '#9aa84a', 3), bladeMat, grass, { name: 'grass', cast: false });
+  const weedMeshes = scatter(scene, [{ geo: tuftGeo(14, 0.55, 0.45, '#3f6420', '#9aa84a', 3) }], bladeMat, weeds, { name: 'grass', cast: false, cell: 250 });
 
-  // ---------- Sawah: petak, pematang, padi ----------
-  const P = ZONES.paddy, rice = [], bunds = new GeoBuilder(), water = [];
-  // petak dibagi rapi di antara jalan sawah (x = -622, z = 221) dan batas undakan (tiap 58 m)
-  const cells = [];
-  const split = (a, b, size) => { const n = Math.max(1, Math.round((b - a) / size)); return Array.from({ length: n }, (_, i) => [a + (b - a) * i / n, (b - a) / n]); };
-  const zEdges = [P.z0, P.z0 + 58, P.z0 + 116, 216, 226, P.z0 + 174, P.z0 + 232, P.z1].sort((a, b) => a - b);
-  for (const [xa, xb] of [[P.x0, -627], [-617, P.x1]]) for (let k = 0; k < zEdges.length - 1; k++) {
-    const za = zEdges[k], zb = zEdges[k + 1];
-    if (za >= 216 && zb <= 226) continue;
-    for (const [z0, cd] of split(za, zb, 15)) for (const [x0, cw] of split(xa, xb, 29)) cells.push([x0, z0, cw, cd]);
-  }
-  for (const [x0, z0, cw, cd] of cells) {
-    const cx = x0 + cw / 2, cz = z0 + cd / 2, lv = paddyLevel(cz);
-    const mud = C('#6b5236');
-    bunds.box(cx, lv - 0.6, z0 + 0.35, cw, 0.72, 0.7, 0, mud, 3);
-    bunds.box(x0 + 0.35, lv - 0.6, cz, 0.7, 0.72, cd, 0, mud, 3);
-    water.push({ x: cx, z: cz, w: cw - 0.7, d: cd - 0.7, y: lv - 0.1 });
+  // ---------- Sawah: petak, pematang, padi; tambak: pematang ----------
+  const rice = [], water = [], bundCells = new Map();
+  const bundAt = (x, z) => {
+    const k = Math.floor(x / 600) + ':' + Math.floor(z / 600);
+    if (!bundCells.has(k)) bundCells.set(k, new GeoBuilder());
+    return bundCells.get(k);
+  };
+  const mud = C('#5f4a32');
+  const inside = (land, x0, z0, w, d) => {
+    for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]]) {
+      const x = x0 + w * u, z = z0 + d * v;
+      if (landUse(x, z) !== land || riverDist(x, z) < 20 || !roadClear(x, z, 1.5)) return false;
+    }
+    return true;
+  };
+  const CW = 18, CD = 13;
+  for (let z0 = WORLD.minZ; z0 < WORLD.maxZ - CD; z0 += CD) for (let x0 = WORLD.minX; x0 < WORLD.maxX - CW; x0 += CW) {
+    const cx = x0 + CW / 2, cz = z0 + CD / 2, land = landUse(cx, cz);
+    if (land !== LAND.PADDY && land !== LAND.TAMBAK) continue;
+    if (!inside(land, x0, z0, CW, CD)) continue;
+    const b = bundAt(cx, cz);
+    if (land === LAND.TAMBAK) {
+      b.box(cx, -1.3, z0 + 0.5, CW, 1.65, 1.0, 0, mud, 3);
+      b.box(x0 + 0.5, -1.3, cz, 1.0, 1.65, CD, 0, mud, 3);
+      occ.mark(cx, cz, CW / 2, CD / 2);
+      continue;
+    }
+    const lv = paddyLevel(cx, cz);
+    b.box(cx, lv - 0.6, z0 + 0.35, CW, 0.72, 0.7, 0, mud, 3);
+    b.box(x0 + 0.35, lv - 0.6, cz, 0.7, 0.72, CD, 0, mud, 3);
+    water.push({ x: cx, z: cz, w: CW - 0.7, d: CD - 0.7, y: lv - 0.1 });
+    occ.mark(cx, cz, CW / 2, CD / 2);
     const ripe = rnd();
     const s = ripe < 0.18 ? 0.55 : 1;
-    for (let z = z0 + 1.2; z < z0 + cd - 0.6; z += 1.1) for (let x = x0 + 1.2; x < x0 + cw - 0.6; x += 1.1)
-      rice.push({ x: x + R(-0.15, 0.15), y: lv - 0.2, z: z + R(-0.15, 0.15), s: s * R(0.85, 1.15), gold: ripe > 0.72 });
+    for (let z = z0 + 1.2; z < z0 + CD - 0.6; z += 1.45) for (let x = x0 + 1.2; x < x0 + CW - 0.6; x += 1.45)
+      rice.push({ x: x + R(-0.2, 0.2), y: lv - 0.2, z: z + R(-0.2, 0.2), s: s * R(0.9, 1.25), gold: ripe > 0.72 });
   }
-  const bm = new THREE.Mesh(bunds.geometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }));
-  bm.receiveShadow = true; bm.name = 'paddy_bunds'; scene.add(bm);
+  const bundMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+  for (const b of bundCells.values()) {
+    const m = new THREE.Mesh(b.geometry(), bundMat);
+    m.receiveShadow = true; m.name = 'paddy_bunds'; scene.add(m);
+  }
   const riceMat = wind(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8 }), 0.14, 0.9, 'ever');
   const rm = [
-    ...scatter(scene, tuftGeo(12, 0.75, 0.3, '#4f8a22', '#a9c94a', 5), riceMat, rice.filter((r) => !r.gold), { name: 'rice', cast: false }),
-    ...scatter(scene, tuftGeo(12, 0.8, 0.3, '#a8912e', '#e3cb62', 6), riceMat, rice.filter((r) => r.gold), { name: 'rice', cast: false }),
+    ...scatter(scene, [{ geo: tuftGeo(12, 0.75, 0.4, '#4f8a22', '#a9c94a', 5) }], riceMat, rice.filter((r) => !r.gold), { name: 'rice', cast: false, cell: 200 }),
+    ...scatter(scene, [{ geo: tuftGeo(12, 0.8, 0.4, '#a8912e', '#e3cb62', 6) }], riceMat, rice.filter((r) => r.gold), { name: 'rice', cast: false, cell: 200 }),
   ];
 
-  // ---------- Batu gunung & pantai ----------
+  // ---------- Batu perbukitan, tepi sungai, dan pantai ----------
   const rocks = [];
   tries = 0;
-  while (rocks.length < 900 && tries++ < 30000) {
-    const x = R(WORLD.minX + 100, WORLD.maxX - 40), z = R(WORLD.minZ + 40, 660);
+  while (rocks.length < 1600 && tries++ < 90000) {
+    const hilly = rocks.length % 3 === 0;
+    const x = R(WORLD.minX + 10, WORLD.maxX - 10), z = hilly ? R(2000, WORLD.maxZ - 10) : R(WORLD.minZ + 10, WORLD.maxZ - 10);
     const y = H(x, z);
-    const coast = Math.min(coastZ(x) - z, x - westX(z));
-    const rd = riverDist(x, z);
-    if (!((z < -430 && y > 12) || (rd > 12 && rd < 34) || (coast < 6 && coast > -14 && rnd() < 0.35))) continue;
-    if (inRect(ZONES.city, x, z, 6) || !clear(x, z, 5)) continue;
+    const coast = seaDist(x, z), rd = riverDist(x, z);
+    if (!((hilly && y > 14) || (rd > 11 && rd < 26) || (coast < 5 && coast > -10 && rnd() < 0.5))) continue;
+    if (!roadClear(x, z, 5) || occ.at(x, z) === 3) continue;
     const s = R(0.4, 1.0) + Math.pow(rnd(), 4) * 3;
     rocks.push({ x, y: y - s * 0.3, z, s });
     if (s > 1.3) col.circle(x, z, s * 0.9, y + s);
@@ -406,7 +453,10 @@ export function buildVegetation(scene, grid, col, extra) {
     p.setXYZ(i, vx * k, vy * k * 0.75, vz * k);
   }
   rg.computeVertexNormals();
-  const rockMeshes = scatter(scene, rg, snowPatch(new THREE.MeshStandardMaterial({ map: extra.rockMap, normalMap: extra.rockNormal, roughness: 0.9 })), rocks, { name: 'rocks', tint: 0.2 });
+  const rockMeshes = scatter(scene, [{ geo: rg }], snowPatch(new THREE.MeshStandardMaterial({ map: extra.rockMap, normalMap: extra.rockNormal, roughness: 0.9 })), rocks, { name: 'rocks', tint: 0.2 });
 
-  return { water, lods, bushMeshes, rockMeshes, detail: [...grassMeshes, ...rm], counts: { trees: Object.values(trees).flat(2).length, young: young.length, grass: grass.length, rice: rice.length }, lake: LAKE };
+  return {
+    water, lods, bushMeshes, rockMeshes, detail: [...weedMeshes, ...rm],
+    counts: { trees: trees.oak.length + trees.pine.length + trees.palm.length + trees.dead.length, bushes: trees.bush.length, young: young.length, grass: weeds.length, rice: rice.length, paddies: water.length, rocks: rocks.length },
+  };
 }

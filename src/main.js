@@ -1,7 +1,7 @@
 // Teluk Nusa Racing - titik masuk game.
 import * as THREE from 'three';
 import { uniforms, gridH } from './terrain.js';
-import { zoneName, ROADS } from './layout.js';
+import { zoneName, roadById, mapX, mapZ } from './layout.js';
 import { buildWorld } from './world.js';
 import { GrassField } from './grass.js';
 import { SEASONS, PRESET_HOURS, sampleSky, presetName } from './season.js';
@@ -25,11 +25,23 @@ const QUALITY = {
   sedang: { ratio: 1, shadow: 2048, refl: true, ao: true, blur: true, steps: 18, grass: 240, lod: 1, traffic: 1, carLod: 85, vfog: true, blades: 55000 },
   tinggi: { ratio: 1.5, shadow: 4096, refl: true, ao: true, blur: true, steps: 30, grass: 380, lod: 1.7, traffic: 1.2, carLod: 140, vfog: true, blades: 90000 },
 };
+// [id jalan, titik pada gambar peta, nama]
 const TELEPORTS = [
-  [430, 70, Math.PI / 2, 'Kota Teluk Nusa'], [-690, -103, 1.35, 'Desa Sukamaju'], [-700, 221, Math.PI / 2, 'Persawahan'],
-  [-640, 530, Math.PI / 2, 'Kampung Nelayan'], [190, -268, Math.PI, 'Kaki Pegunungan'], [250, 522, Math.PI / 2, 'Pantai Selatan'],
-  [-420, -284, Math.PI / 2, 'Gerbang Tol'], [828, 172.5, Math.PI / 2, 'Pom Bensin'],
+  ['merdeka', 835, 1108, 'Monas'], ['thamrin', 840, 1190, 'Bundaran HI'], ['gajahmada', 790, 890, 'Kota Tua'], ['cilincing', 1240, 718, 'Tanjung Priok'],
+  ['pluit', 590, 735, 'Muara Angke'], ['rorotan', 1555, 830, 'Sawah Rorotan'], ['puncak', 1120, 2262, 'Puncak'], ['tol_dalam', 685, 1175, 'Jalan Tol'],
 ];
+// Tempatkan mobil di lajur kiri jalan, di titik terdekat dari (px, py) pada peta.
+function spot(id, px, py) {
+  const pts = roadById(id).pts, x = mapX(px), z = mapZ(py);
+  let k = 1, bd = 1e12;
+  for (let i = 1; i < pts.length - 1; i++) { const d = (pts[i].x - x) ** 2 + (pts[i].z - z) ** 2; if (d < bd) { bd = d; k = i; } }
+  const p = pts[k], a = pts[k - 1], b = pts[k + 1], l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  let tx = (b.x - a.x) / l, tz = (b.z - a.z) / l;
+  if (tz > 0) { tx = -tx; tz = -tz; } // menghadap utara
+  const off = Math.min(3, roadById(id).w * 0.22);
+  return [p.x + tz * off, p.z - tx * off, Math.atan2(tx, tz)];
+}
+const START = () => spot('thamrin', 840, 1180);
 
 async function main() {
   const canvas = $('view');
@@ -51,8 +63,9 @@ async function main() {
   const water = makeWater(grid, veg.water);
   const pipe = new Pipeline(renderer, scene, camera, water);
 
-  const car = buildCar('#c4101a', '5'); scene.add(car.group);
-  const grass = new GrassField(scene, grid, built.occupied);
+  const makeCar = (model) => buildCar(model === 'garuda' ? '#eef1f4' : '#c4101a', '5', model);
+  let car = makeCar('garuda'); scene.add(car.group);
+  const grass = new GrassField(scene, grid, built.occ);
   const headlight = new THREE.SpotLight('#dbe8ff', 0, 120, 0.55, 0.6, 1.3);
   headlight.position.set(0, 0.9, 2.1); headlight.target.position.set(0, -0.6, 22); car.group.add(headlight, headlight.target);
   const flames = [-0.45, 0.45].map((x) => {
@@ -65,7 +78,7 @@ async function main() {
   const race = new Race(scene, grid);
   const sound = new Sound();
 
-  const state = { mode: 'title', time: 'siang', hour: PRESET_HOURS.siang, day: 1, season: 0, speed: 1, quality: 'sedang', score: 0, broken: 0, cam: 0, shake: 0, routeIndex: -1, density: 46, police: true, stats: false };
+  const state = { mode: 'title', time: 'siang', hour: PRESET_HOURS.siang, day: 1, season: 2, speed: 1, quality: 'sedang', score: 0, broken: 0, cam: 0, shake: 0, routeIndex: -1, density: 46, police: true, stats: false };
   const pending = [];
   const tmp = new THREE.Vector3(), v3 = (x, y, z) => new THREE.Vector3(x, y, z);
   const rand = (a) => (Math.random() - 0.5) * a;
@@ -109,7 +122,7 @@ async function main() {
       hud.toast('Tercebur! Kembali ke jalan', 2);
     },
   });
-  vehicle.place(380, -120, 0);
+  vehicle.place(...START());
 
   // ---------- Lalu lintas & polisi ----------
   const graph = new RoadGraph();
@@ -273,9 +286,9 @@ async function main() {
   }
 
   const hud = new HUD(grid, {
-    free: () => { sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(380, -150, 0); resetWorld(); setMode('drive'); hud.toast('Jelajah bebas. Tabrak pagar, pohon kecil, dan rumah kayu!', 3.5); },
+    free: () => { sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(...START()); resetWorld(); setMode('drive'); hud.toast('Jelajah bebas. Tabrak pagar, pohon kecil, dan rumah kayu!', 3.5); },
     chase: () => {
-      sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(380, -150, 0); resetWorld(); state.police = true; $('selPolice').value = 'on';
+      sound.start(); race.stop(); state.routeIndex = -1; vehicle.place(...START()); resetWorld(); state.police = true; $('selPolice').value = 'on';
       police.enabled = true; police.cool = 0; setMode('drive'); police.crime(110);
     },
     race: (i) => { sound.start(); state.routeIndex = i; race.start(i, vehicle); resetWorld(); state.lastCount = 4; setMode('drive'); },
@@ -283,6 +296,14 @@ async function main() {
     resume: () => setMode('drive'),
     pause: () => setMode('pause'),
     menu: () => { race.stop(); resetWorld(); setMode('title'); },
+    selCar: (v) => {
+      const old = car.group;
+      car = makeCar(v); scene.add(car.group);
+      car.group.position.copy(old.position); car.group.rotation.copy(old.rotation);
+      car.group.add(headlight, headlight.target, ...flames);
+      scene.remove(old);
+      applySky(); // lampu mobil mengikuti waktu
+    },
     selTraffic: (v) => { state.density = +v; refreshTraffic(); },
     selPolice: (v) => { state.police = v === 'on'; if (!state.police) police.reset(); },
     stats: () => toggleStats(),
@@ -291,15 +312,9 @@ async function main() {
     selSpeed: (v) => { state.speed = +v; },
     selQuality: setQuality,
     teleport: (i) => {
-      const [x, z, h, name] = TELEPORTS[i];
+      const [id, px, py, name] = TELEPORTS[i];
       race.stop(); state.routeIndex = -1;
-      if (i === 3 || i === 5) { // titik pada jalan pantai terdekat
-        const pts = ROADS.find((r) => r.id === 'pantai').pts;
-        let k = 1;
-        pts.forEach((p, j) => { if (j > 0 && j < pts.length - 1 && Math.abs(p.x - x) < Math.abs(pts[k].x - x)) k = j; });
-        const p = pts[k], n = pts[k + 1];
-        vehicle.place(p.x, p.z, Math.atan2(n.x - p.x, n.z - p.z));
-      } else vehicle.place(x, z, h);
+      vehicle.place(...spot(id, px, py));
       resetWorld();
       camInit = true; setMode('drive'); hud.toast(name, 2);
     },
@@ -429,14 +444,17 @@ async function main() {
   // ---------- LOD & culling ----------
   const culling = new CullingManager();
   for (const m of terrain) {
-    const s = m.userData.lods[0].boundingSphere;
-    culling.addLOD(s.center, s.radius * 0.6, [45, 260, 620], (level) => { m.geometry = level ? m.userData.lods[level - 1] : m.userData.detail(); });
+    const sp = m.geometry.boundingSphere;
+    culling.addLOD(sp.center, sp.radius * 0.6, [120, 500], (level) => { m.geometry = m.userData.level(level); });
   }
-  for (const l of veg.lods) culling.addLOD(l.c, l.r * 0.75, [105], (level) => { l.hi.visible = level === 0; l.lo.visible = level > 0; });
+  // pohon: dekat = detail, sedang = sederhana, jauh = tertutup kabut
+  for (const l of veg.lods) culling.addLOD(l.c, l.r * 0.75, [105, 850], (level) => { l.hi.visible = level === 0; l.lo.visible = level === 1; });
+  for (const l of built.lodGroups) culling.addLOD(l.center, l.radius, [190, 850], (level) => { l.hi.visible = level === 0; l.lo.visible = level === 1; });
   for (const m of veg.detail) culling.addFar(m, 240);
   for (const m of veg.bushMeshes) culling.addFar(m, 430);
-  for (const m of veg.rockMeshes) culling.addFar(m, 900);
-  for (const m of built.detailMeshes) culling.addFar(m, 650);
+  for (const m of veg.rockMeshes) culling.addFar(m, 700);
+  for (const m of built.detailMeshes) culling.addFar(m, 500);
+  for (const m of built.batchMeshes) culling.addFar(m, 1200);
   for (const m of roads.railMeshes) culling.addFar(m, 500);
   for (const l of props.lampGroups) culling.addFar(l.group, 700, l.sphere);
 
@@ -551,7 +569,7 @@ LOD & culling: ${culling.enabled ? 'aktif' : 'mati'} (L)`;
     $('fps').textContent = Math.round(fps) + ' fps';
   }
 
-  setSeason(0, true);
+  setSeason(2, true); // musim gugur paling cocok dengan suasana gotik
   setQuality('sedang');
   addEventListener('resize', resize);
   hud.show('title');

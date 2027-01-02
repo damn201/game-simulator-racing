@@ -1,6 +1,6 @@
 // Balapan: rute dari potongan jalan, checkpoint, dan rival AI.
 import * as THREE from 'three';
-import { ROADS } from './layout.js';
+import { ROADS, HI, mapX, mapZ } from './layout.js';
 import { clamp, lerp } from './util.js';
 import { buildCar } from './car.js';
 
@@ -20,13 +20,21 @@ function slice(id, a, b, dir = 1) {
   return out;
 }
 
+const P = (px, py) => [mapX(px), mapZ(py)];
+// setengah Bundaran HI sisi barat, agar sprint tidak memotong kolam
+const aroundHI = () => Array.from({ length: 9 }, (_, i) => {
+  const a = (i / 8) * Math.PI;
+  return new THREE.Vector3(HI.x - Math.sin(a) * HI.r, road('thamrin').pts.at(-1).y, HI.z + Math.cos(a) * HI.r);
+});
+
 export const ROUTES = [
-  { name: 'Sirkuit Gunung & Tol', desc: 'Tol, pegunungan, pesisir barat, lalu pantai selatan', build: () => [
-    ...slice('tol', [-60, -224], [200, -200]), ...slice('gunung', [200, -200], [-500, -292]),
-    ...slice('tol', [-500, -292], [-60, -224], -1)] },
-  { name: 'Sprint Pesisir', desc: 'Jalan pantai dan kampung nelayan', build: () => slice('pantai', [-978, 250], [968, 100]) },
-  { name: 'Reli Hutan', desc: 'Jalan tanah menembus hutan perbukitan', build: () => [
-    ...slice('tol', [600, -192], [900, -125]), ...slice('hutan', [900, -125], [425, -650]), ...slice('gunung', [425, -650], [200, -200])] },
+  { name: 'Lingkar Dalam Tol', desc: 'Satu putaran jalan tol mengelilingi pusat kota', build: () => [
+    ...slice('tol_dalam', P(778, 1345), P(610, 857), -1), ...slice('tol_pelabuhan', P(610, 857), P(1237, 848)),
+    ...slice('tol_timur', P(1237, 848), P(1150, 1497)), ...slice('tol_dalam', P(1150, 1497), P(778, 1345))] },
+  { name: 'Sprint Sudirman–Thamrin', desc: 'Blok M, Semanggi, Bundaran HI, Monas, Kota Tua', build: () => [
+    ...slice('sudirman', P(702, 1450), P(839, 1227)), ...aroundHI(), ...slice('thamrin', P(840, 1207), P(840, 1145)),
+    ...slice('merdeka', P(835, 1145), P(835, 1072)), ...slice('gajahmada', P(835, 1072), P(787, 878))] },
+  { name: 'Reli Puncak', desc: 'Jalan berkelok di perbukitan selatan', build: () => slice('puncak', P(1266, 2197), P(705, 2152)) },
 ];
 
 export class Race {
